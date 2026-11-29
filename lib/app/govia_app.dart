@@ -25,6 +25,7 @@ import '../features/new_trip/presentation/new_trip_screen.dart';
 import '../features/media/presentation/media_upload_screen.dart';
 import '../features/media/presentation/media_cloud_accounts_screen.dart';
 import '../features/media/presentation/media_transfers_screen.dart';
+import '../features/media/data/shared_media_transfers.dart';
 import '../features/new_trip/presentation/plan_trip_screen.dart';
 import '../features/new_trip/presentation/record_ride_screen.dart';
 import '../features/new_trip/presentation/round_trip_screen.dart';
@@ -135,7 +136,7 @@ class _GoViaAppState extends State<GoViaApp> {
       AppRoutes.invitation => const InvitationScreen(),
       AppRoutes.mediaUpload => MediaUploadWorkspace(args: settings.arguments is MediaUploadArgs ? settings.arguments as MediaUploadArgs : const MediaUploadArgs()),
       AppRoutes.mediaCloudAccounts => const MediaCloudAccountsScreen(),
-      AppRoutes.mediaTransfers => const MediaTransfersScreen(),
+      AppRoutes.mediaTransfers => MediaTransfersScreen(transfers: settings.arguments is SharedMediaTransfers ? settings.arguments as SharedMediaTransfers : null),
       AppRoutes.newTrip => NewTripScreen(transport: settings.arguments as StageTransport?),
       AppRoutes.planTrip => PlanTripScreen(request: settings.arguments as PlanTripRequest? ?? const PlanTripRequest()),
       AppRoutes.roundTrip => const RoundTripScreen(),

@@ -1,3 +1,10 @@
+# GoVia Mobile v0.1.153+154 – Shared Media Upload
+
+- Enables foreground, account-bound uploads to the existing GoVia shared trip/stage API (backend v0.86.650, protocol v1).
+- Uses the quota ledger, persistent request UUID and asset ID, negotiated binary chunks, streaming SHA-256 and server-confirmed completion. Lost chunk acknowledgements are reconciled with the server offset.
+- Adds a private per-user transfer journal and manual resume/pause/discard controls; Wi-Fi-only is checked before requests and on connectivity changes. No automatic background worker or durable media staging; picker-cache files can disappear, so preserve originals.
+- Personal cloud upload remains disabled. Existing navigation, Android Auto, native camera integration and signing workflow unchanged. GitHub tag `v0.1.153`, Android versionCode 154. Flutter/Android CI and live server/device acceptance pending.
+
 # GoVia Mobile v0.1.152+153 – Media Selection & Camera Integration
 
 - Activates mixed image/video gallery selection and the photo/video camera actions in the approved media workspace.

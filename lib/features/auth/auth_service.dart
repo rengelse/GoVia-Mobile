@@ -21,6 +21,16 @@ class AuthService {
   Stream<AuthState>? get authChanges => _client?.auth.onAuthStateChange;
   Future<String?> accessToken() async => _client?.auth.currentSession?.accessToken;
 
+  /// A media operation never borrows the next account's token.
+  Future<String?> mediaAccessToken(String owner, {required bool refresh}) async {
+    final client = _client;
+    if (client == null || client.auth.currentSession?.user.id != owner) return null;
+    if (refresh) await client.auth.refreshSession();
+    final session = client.auth.currentSession;
+    return session?.user.id == owner ? session?.accessToken : null;
+  }
+
+
   RealtimeChannel? _notificationChannel;
 
   Future<List<Map<String, dynamic>>> listTripNotifications({int limit = 250}) async {

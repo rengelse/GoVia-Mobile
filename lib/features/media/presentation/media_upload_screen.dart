@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import '../../../app/app_routes.dart';
@@ -5,6 +8,9 @@ import '../../../app/app_scope.dart';
 import '../../../core/widgets/govia_widgets.dart';
 import '../../../domain/models.dart';
 import '../data/media_selection.dart';
+import '../data/shared_media_api.dart';
+import '../data/shared_media_transfers.dart';
+import 'media_transfers_screen.dart';
 import 'media_workspace_layout.dart';
 import 'selected_media_preview.dart';
 
@@ -33,6 +39,10 @@ class _MediaUploadWorkspaceState extends State<MediaUploadWorkspace> {
   int? _generation;
   bool _initialized = false;
   bool _invalidated = false;
+  SharedMediaTransfers? _transfers;
+
+  @override
+  void dispose() { _transfers?.dispose(); super.dispose(); }
 
   @override
   Widget build(BuildContext context) {
@@ -47,13 +57,23 @@ class _MediaUploadWorkspaceState extends State<MediaUploadWorkspace> {
       _invalidated = true;
     }
     if (_invalidated) {
+      _transfers?.pause();
       return const MediaWorkspaceLayout(title: 'Last opp medier', children: [
         MediaWorkspaceNotice('Logg inn og åpne medieopplasting på nytt.'),
       ]);
     }
     final owner = _owner!;
+    bool sessionCurrent() => mounted && !_invalidated && state.auth.signedIn && state.auth.user?.id == owner &&
+        state.mediaWorkspaceSessionGeneration == _generation;
+    _transfers ??= SharedMediaTransfers(owner: owner, isCurrent: sessionCurrent,
+      api: SharedMediaApi(isCurrent: sessionCurrent, token: (refresh) => state.auth.mediaAccessToken(owner, refresh: refresh)),
+      networkAllowed: (wifiOnly) async {
+        final results = await Connectivity().checkConnectivity();
+        return wifiOnly ? results.contains(ConnectivityResult.wifi) : results.any((r) => r != ConnectivityResult.none);
+      });
     return MediaUploadScreen(
       args: widget.args,
+      transfers: _transfers,
       loadTrips: () => state.loadMediaWorkspaceTrips(owner),
       loadStages: (id) => state.loadMediaWorkspaceStages(owner, id),
       isCurrent: () => !_invalidated && state.auth.signedIn && state.auth.user?.id == owner &&
@@ -65,7 +85,8 @@ class _MediaUploadWorkspaceState extends State<MediaUploadWorkspace> {
 enum _Destination { privateCloud, shared }
 
 class MediaUploadScreen extends StatefulWidget {
-  const MediaUploadScreen({super.key, required this.loadTrips, required this.loadStages, this.args = const MediaUploadArgs(), this.selectionSource, this.isCurrent});
+  const MediaUploadScreen({super.key, required this.loadTrips, required this.loadStages, this.args = const MediaUploadArgs(), this.selectionSource, this.isCurrent, this.transfers});
+  final SharedMediaTransfers? transfers;
   final MediaSelectionSource? selectionSource;
   final bool Function()? isCurrent;
   final Future<List<Trip>> Function() loadTrips;
@@ -76,7 +97,7 @@ class MediaUploadScreen extends StatefulWidget {
   State<MediaUploadScreen> createState() => _MediaUploadScreenState();
 }
 
-class _MediaUploadScreenState extends State<MediaUploadScreen> {
+class _MediaUploadScreenState extends State<MediaUploadScreen> with WidgetsBindingObserver {
   _Destination _destination = _Destination.shared;
   bool _wifiOnly = true;
   List<Trip> _trips = const [];
@@ -96,10 +117,44 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> {
   bool _selecting = false;
   String? _selectionNotice;
 
+  SharedMediaTransfers? get _transfers => widget.transfers;
+  bool get _busy => _transfers?.busy == true;
+  StreamSubscription<List<ConnectivityResult>>? _networkChanges;
+  bool get _locked => _selecting || _busy;
+  bool get _canUpload => _current && !_locked && _transfers?.loaded == true &&
+      _destination == _Destination.shared && _selected.isNotEmpty && _tripId != null &&
+      !_loadingTrips && !_tripError && !_loadingStages && !_stageError && !_missingContext;
+
+  Future<void> _startUpload() async {
+    if (!_canUpload) return;
+    final trip = _trips.firstWhere((t) => t.id == _tripId);
+    final files = List<SelectedMedia>.of(_selected);
+    setState(() => _preview = null);
+    final accepted = await _transfers!.start(files, tripId: trip.id, tripName: trip.name,
+      stageId: _stageId, wifiOnly: _wifiOnly);
+    if (_current && accepted) setState(() { _selected.clear(); _selectionNotice = null; });
+  }
+
+  void _transferChanged() { if (_current) setState(() {}); }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _transfers?.setForeground(state == AppLifecycleState.resumed);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    unawaited(_networkChanges?.cancel());
+    _transfers?.removeListener(_transferChanged);
+    _transfers?.pause();
+    super.dispose();
+  }
+
   bool get _current => mounted && (widget.isCurrent?.call() ?? true);
 
   Future<void> _chooseCamera() async {
-    if (!_current || _selecting) return;
+    if (!_current || _locked) return;
     final video = await showModalBottomSheet<bool>(context: context, builder: (context) => SafeArea(child: Column(
       mainAxisSize: MainAxisSize.min, children: [
         ListTile(leading: const Icon(Icons.camera_alt_outlined), title: const Text('Ta bilde'), onTap: () => Navigator.pop(context, false)),
@@ -110,7 +165,7 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> {
   }
 
   Future<void> _pick({bool? cameraVideo}) async {
-    if (!_current || _selecting) return;
+    if (!_current || _locked) return;
     setState(() { _selecting = true; _selectionNotice = null; _preview = null; });
     try {
       List<XFile> files;
@@ -152,7 +207,7 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> {
   }
 
   void _remove(SelectedMedia media) {
-    if (!_current || _selecting) return;
+    if (!_current || _locked) return;
     setState(() {
       _selected.remove(media);
       if (_preview == media) _preview = null;
@@ -160,9 +215,13 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> {
   }
 
   void _openWorkspace(String route) {
-    if (!_current || _selecting) return;
+    if (!_current || _locked) return;
     setState(() => _preview = null);
-    Navigator.pushNamed(context, route);
+    if (route == AppRoutes.mediaTransfers && _transfers != null) {
+      Navigator.pushNamed(context, route, arguments: _transfers);
+    } else {
+      Navigator.pushNamed(context, route);
+    }
   }
 
   String get _selectionSummary {
@@ -177,6 +236,20 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> {
     super.initState();
     _selectionSource = widget.selectionSource ?? DeviceMediaSelectionSource();
     _loadTrips();
+    final transfers = _transfers;
+    if (transfers != null) {
+      WidgetsBinding.instance.addObserver(this);
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      transfers.setForeground(lifecycle == null || lifecycle == AppLifecycleState.resumed);
+      transfers.addListener(_transferChanged);
+      unawaited(transfers.load());
+      _networkChanges = Connectivity().onConnectivityChanged.listen((results) {
+        final active = transfers.active;
+        if (active != null && (active.wifiOnly ? !results.contains(ConnectivityResult.wifi) : results.every((r) => r == ConnectivityResult.none))) {
+          transfers.pause();
+        }
+      }, onError: (Object _) { if (transfers.active?.wifiOnly == true) transfers.pause(); });
+    }
   }
 
   Future<void> _loadTrips() async {
@@ -253,7 +326,7 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> {
         const SizedBox(height: 12),
         Row(children: [
           Expanded(child: Text(_selectionSummary)),
-          TextButton(onPressed: _selecting || _selected.isEmpty ? null : () => setState(() { _selected.clear(); _preview = null; _selectionNotice = null; }), child: const Text('Fjern alle')),
+          TextButton(onPressed: _locked || _selected.isEmpty ? null : () => setState(() { _selected.clear(); _preview = null; _selectionNotice = null; }), child: const Text('Fjern alle')),
         ]),
         if (_selecting) const LinearProgressIndicator(),
         if (_selectionNotice?.isNotEmpty == true) MediaWorkspaceNotice(_selectionNotice!),
@@ -265,7 +338,7 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> {
               final media = _selected[index];
               return SizedBox(width: ((constraints.maxWidth - 16) / 3).clamp(76.0, 140.0).toDouble(), child: SelectedMediaTile(
                 key: ValueKey(media.path), media: media, source: _selectionSource,
-                onPreview: _selecting ? null : () => setState(() => _preview = media), onRemove: _selecting ? null : () => _remove(media),
+                onPreview: _locked ? null : () => setState(() => _preview = media), onRemove: _locked ? null : () => _remove(media),
               ));
             },
           ))),
@@ -286,22 +359,32 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> {
           const ListTile(contentPadding: EdgeInsets.zero, leading: Icon(Icons.cloud_outlined), title: Text('Personlig skykonto'), subtitle: Text('Ingen konto tilgjengelig')),
           const Divider(),
           const ListTile(contentPadding: EdgeInsets.zero, leading: Icon(Icons.folder_outlined), title: Text('Målmappe'), subtitle: Text('Velges etter tilkobling')),
-          OutlinedButton.icon(onPressed: _selecting ? null : () => _openWorkspace(AppRoutes.mediaCloudAccounts), icon: const Icon(Icons.settings_outlined), label: const Text('Skykontoer')),
+          OutlinedButton.icon(onPressed: _locked ? null : () => _openWorkspace(AppRoutes.mediaCloudAccounts), icon: const Icon(Icons.settings_outlined), label: const Text('Skykontoer')),
         ]),
       )),
       const SizedBox(height: 12),
       SwitchListTile(contentPadding: EdgeInsets.zero, secondary: Icon(Icons.wifi, color: colors.primary),
-        title: const Text('Last kun opp via Wi-Fi'), value: _wifiOnly, onChanged: (value) => setState(() => _wifiOnly = value)),
+        title: const Text('Last kun opp via Wi-Fi'), value: _wifiOnly, onChanged: _locked ? null : (value) => setState(() => _wifiOnly = value)),
       const SizedBox(height: 10),
-      FilledButton.icon(onPressed: null, icon: const Icon(Icons.upload), label: const Text('Start opplasting')),
-      const MediaWorkspaceNotice('Medievalg er aktivert. Opplasting kommer i en senere versjon.'),
+      if (_destination == _Destination.shared && _transfers != null) ...[
+        if (_transfers!.quotaKnown) Text(_transfers!.availableBytes == null ? 'Ingen fast kvotegrense rapportert' : 'Ledig lagring: ${mediaSize(_transfers!.availableBytes!)}'),
+        if (!_busy) TextButton(onPressed: () => _transfers!.refreshQuota(_wifiOnly), child: const Text('Kontroller lagringskvote')),
+        if (!_transfers!.loaded && !_busy) TextButton(onPressed: _transfers!.load, child: const Text('Last overføringer på nytt')),
+        if (_transfers!.active != null && _busy) SharedTransferTile(job: _transfers!.active!),
+        if (_busy) OutlinedButton.icon(onPressed: _transfers!.pause, icon: const Icon(Icons.pause), label: const Text('Sett på pause')),
+        if (_transfers!.message != null) MediaWorkspaceNotice(_transfers!.message!),
+        if (_transfers!.jobs.isNotEmpty && !_busy) OutlinedButton.icon(onPressed: () => _openWorkspace(AppRoutes.mediaTransfers), icon: const Icon(Icons.history), label: const Text('Se overføringer')),
+      ],
+      FilledButton.icon(onPressed: _canUpload ? _startUpload : null, icon: const Icon(Icons.upload), label: const Text('Start opplasting')),
+      if (_destination == _Destination.privateCloud) const MediaWorkspaceNotice('Privat skyopplasting kommer i en senere versjon.')
+      else const MediaWorkspaceNotice('Hold appen åpen under opplasting. Overføringer kan fortsettes manuelt fra Overføringer.'),
     ]);
   }
 
   Widget _sourceButton(IconData icon, String label, VoidCallback action) => OutlinedButton(
     style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 14),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
-    onPressed: _selecting ? null : action,
+    onPressed: _locked ? null : action,
     child: Column(mainAxisSize: MainAxisSize.min, children: [Icon(icon, size: 28), const SizedBox(height: 8), Text(label)]),
   );
 
@@ -316,7 +399,7 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> {
         key: ValueKey(value.name),
         leading: Icon(icon, color: colors.primary), title: Text(title), subtitle: Text(subtitle),
         trailing: Icon(selected ? Icons.radio_button_checked : Icons.radio_button_off, color: selected ? colors.primary : colors.onSurfaceVariant),
-        onTap: () => setState(() => _destination = value),
+        onTap: _locked ? null : () => setState(() => _destination = value),
       )),
     );
   }
@@ -325,7 +408,7 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> {
     padding: const EdgeInsets.all(14), child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       if (_loadingTrips) const LinearProgressIndicator() else if (_tripError) ...[
         const MediaWorkspaceNotice('Kunne ikke hente turer. Kontroller nettverket.'),
-        OutlinedButton(onPressed: _loadTrips, child: const Text('Prøv igjen')),
+        OutlinedButton(onPressed: _locked ? null : _loadTrips, child: const Text('Prøv igjen')),
       ] else if (_trips.isEmpty) const MediaWorkspaceNotice('Ingen turer tilgjengelig.') else
         DropdownButtonFormField<String>(
           key: ValueKey('trip-$_tripId-$_tripRequest'),
@@ -333,20 +416,20 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> {
           decoration: const InputDecoration(labelText: 'Tur', prefixIcon: Icon(Icons.route_outlined)),
           hint: const Text('Velg tur'),
           items: [for (final trip in _trips) DropdownMenuItem(value: trip.id, child: Text(trip.name, overflow: TextOverflow.ellipsis))],
-          onChanged: _selectTrip,
+          onChanged: _locked ? null : _selectTrip,
         ),
       if (_tripId != null) ...[
         const SizedBox(height: 12),
         if (_loadingStages) const LinearProgressIndicator() else if (_stageError) ...[
           const MediaWorkspaceNotice('Kunne ikke hente etapper.'),
-          OutlinedButton(onPressed: () => _selectTrip(_tripId), child: const Text('Prøv igjen')),
+          OutlinedButton(onPressed: _locked ? null : () => _selectTrip(_tripId), child: const Text('Prøv igjen')),
         ] else DropdownButtonFormField<String>(
           key: ValueKey('stage-$_tripId-$_stageId-$_stageRequest'),
           initialValue: _stageId ?? '', isExpanded: true,
           decoration: const InputDecoration(labelText: 'Etappe (valgfritt)', prefixIcon: Icon(Icons.place_outlined)),
           items: [const DropdownMenuItem(value: '', child: Text('Hele turen')),
             for (final stage in _stages) DropdownMenuItem(value: stage.id, child: Text(stage.name.trim().isEmpty ? 'Etappe ${stage.order + 1}' : stage.name, overflow: TextOverflow.ellipsis))],
-          onChanged: (value) => setState(() => _stageId = value == '' ? null : value),
+          onChanged: _locked ? null : (value) => setState(() { _stageId = value == '' ? null : value; _missingContext = false; }),
         ),
       ],
       if (_missingContext) const MediaWorkspaceNotice('Turen eller etappen kunne ikke forhåndsvelges. Velg riktig tur og etappe.'),
