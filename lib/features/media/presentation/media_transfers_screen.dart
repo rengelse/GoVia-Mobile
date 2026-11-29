@@ -70,8 +70,10 @@ class SharedQueueOverview extends StatelessWidget {
         const SizedBox(height: 6),
         Text('${mediaSize(summary.confirmedBytes)} av ${mediaSize(summary.totalBytes)} bekreftet overført'),
         Wrap(spacing: 12, runSpacing: 4, children: [
-          Text('${summary.running} pågående'), Text('${summary.waiting} venter'),
-          Text('${summary.paused} på pause'), Text('${summary.failed} feilet'),
+          if (summary.running > 0) Text('${summary.running} pågående'),
+          if (summary.waiting > 0) Text('${summary.waiting} venter'),
+          if (summary.paused > 0) Text('${summary.paused} på pause'),
+          if (summary.failed > 0) Text('${summary.failed} feilet'),
           if (summary.cancelled > 0) Text('${summary.cancelled} avbrutt'),
           if (summary.cancelling > 0) Text('${summary.cancelling} avbrytes'),
           if (summary.duplicates > 0) Text('${summary.duplicates} allerede lastet opp'),
@@ -93,13 +95,19 @@ class SharedQueueOverview extends StatelessWidget {
   }
 }
 
-class MediaTransfersScreen extends StatelessWidget {
+class MediaTransfersScreen extends StatefulWidget {
   const MediaTransfersScreen({super.key, this.transfers});
   final SharedMediaTransfers? transfers;
 
   @override
+  State<MediaTransfersScreen> createState() => _MediaTransfersScreenState();
+}
+
+class _MediaTransfersScreenState extends State<MediaTransfersScreen> {
+  String _historyFilter = 'all';
+  @override
   Widget build(BuildContext context) {
-    final controller = transfers;
+    final controller = widget.transfers;
     if (controller == null) {
       return const MediaWorkspaceLayout(title: 'Overføringer', children: [
         SectionTitle('Pågående'),
@@ -113,9 +121,7 @@ class MediaTransfersScreen extends StatelessWidget {
     return ListenableBuilder(listenable: controller, builder: (context, _) {
       if (!controller.isCurrent()) return const MediaWorkspaceLayout(title: 'Overføringer', children: [MediaWorkspaceNotice('Logg inn og åpne medieopplasting på nytt.')]);
       final pending = controller.jobs.where((j) => !j.terminal).toList();
-      final complete = controller.jobs.where((j) => j.state == 'complete').toList().reversed;
-      final cancelled = controller.jobs.where((j) => j.state == 'cancelled').toList().reversed;
-      final duplicates = controller.jobs.where((j) => j.state == 'duplicate').toList().reversed;
+      final history = controller.jobs.where((j) => j.terminal && (_historyFilter == 'all' || j.state == _historyFilter)).toList().reversed;
       final active = controller.queueRunning && controller.active?.terminal == false ? controller.active : null;
       return MediaWorkspaceLayout(title: 'Overføringer', children: [
         if (controller.summary.total > 0) SharedQueueOverview(controller: controller),
@@ -129,13 +135,14 @@ class MediaTransfersScreen extends StatelessWidget {
           if (!controller.busy && controller.loaded)
             TextButton(onPressed: () => controller.resume(job.id), child: Text(job.cancelRequested ? 'Prøv opprydding' : 'Fortsett herfra')),
         ]),
-        const SizedBox(height: 18), const SectionTitle('Fullført'),
-        if (complete.isEmpty) const Card(child: ListTile(leading: Icon(Icons.history), title: Text('Ingen fullførte overføringer'))),
-        for (final job in complete) SharedTransferTile(job: job),
-        if (duplicates.isNotEmpty) const SectionTitle('Allerede lastet opp'),
-        for (final job in duplicates) SharedTransferTile(job: job),
-        if (cancelled.isNotEmpty) const SectionTitle('Avbrutt'),
-        for (final job in cancelled) SharedTransferTile(job: job),
+        const SizedBox(height: 18), const SectionTitle('Historikk'),
+        Wrap(spacing: 6, runSpacing: 4, children: [
+          for (final option in const [('all', 'Alle'), ('complete', 'Fullført'), ('cancelled', 'Avbrutt'), ('duplicate', 'Duplikater')])
+            ChoiceChip(label: Text(option.$2), selected: _historyFilter == option.$1,
+              onSelected: (_) => setState(() => _historyFilter = option.$1)),
+        ]),
+        if (history.isEmpty) const Card(child: ListTile(leading: Icon(Icons.history), title: Text('Ingen overføringer i utvalget'))),
+        for (final job in history) SharedTransferTile(job: job),
         const MediaWorkspaceNotice('GoVia fortsetter og gjenoppretter opplastingen automatisk så langt Android tillater det.'),
       ]);
     });

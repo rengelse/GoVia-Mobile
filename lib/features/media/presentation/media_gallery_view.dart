@@ -27,7 +27,8 @@ class _MediaGalleryViewState extends State<MediaGalleryView> {
   List<Stage> _stages = [];
   String? _trip, _stage;
   String _filter = 'all';
-  bool _grid = true, _loadingTrips = true, _loading = false, _action = false, _tripError = false, _stageError = false;
+  late bool _grid = !widget.own;
+  bool _loadingTrips = true, _loading = false, _action = false, _tripError = false, _stageError = false;
   String? _error, _notice;
   int _generation = 0, _offset = 0, _total = 0, _photos = 0, _videos = 0;
   bool _loaded = false;
@@ -149,14 +150,14 @@ class _MediaGalleryViewState extends State<MediaGalleryView> {
   }
 
   String _location(GalleryAsset asset) {
-    final parts = <String>[asset.tripId == null ? 'GoVia serverlagring' : 'GoVia felleslagring'];
+    final parts = <String>[];
     for (final trip in _trips) {
       if (trip.id == asset.tripId) { parts.add(trip.name); break; }
     }
     for (final stage in _stages) {
       if (stage.id == asset.stageId) { parts.add(stage.name.isEmpty ? 'Etappe ${stage.order + 1}' : stage.name); break; }
     }
-    return parts.join(' · ');
+    return parts.isEmpty ? (asset.tripId == null ? 'GoVia serverlagring' : 'Delt med tur') : parts.join(' · ');
   }
 
   Future<void> _unshare(GalleryAsset asset) async {
@@ -208,6 +209,43 @@ class _MediaGalleryViewState extends State<MediaGalleryView> {
     ));
   }
 
+  String _dateLabel(GalleryAsset asset) {
+    final date = asset.date?.toLocal();
+    if (date == null) { return 'Ukjent dato'; }
+    return MaterialLocalizations.of(context).formatMediumDate(date);
+  }
+
+  Widget _detail(String label, String value) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 5),
+    child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Expanded(child: Text(label, style: Theme.of(context).textTheme.bodySmall)),
+      Expanded(flex: 2, child: Text(value, textAlign: TextAlign.end)),
+    ]),
+  );
+
+  Widget _stat(String label, int count) => Expanded(child: Column(children: [
+    Text('$count', style: Theme.of(context).textTheme.titleLarge),
+    Text(label, style: Theme.of(context).textTheme.bodySmall),
+  ]));
+
+  Widget _assetTile(GalleryAsset asset) => Card(child: ListTile(
+    leading: SizedBox(width: 52, height: 52, child: _thumb(asset)),
+    title: Text(asset.name, maxLines: 2, overflow: TextOverflow.ellipsis),
+    subtitle: Text('${_location(asset)}\n${mediaSize(asset.bytes)}${widget.own ? '' : ' · ${_uploader(asset)}'}'),
+    onTap: _action ? null : () => setState(() => _preview = asset),
+    trailing: PopupMenuButton<String>(enabled: !_action, tooltip: 'Mediehandlinger',
+      onSelected: (value) async {
+        if (value == 'details') { setState(() => _preview = asset); }
+        if (value == 'download') { await _download(asset); }
+        if (value == 'unshare') { await _unshare(asset); }
+      }, itemBuilder: (_) => [
+        const PopupMenuItem(value: 'details', child: Text('Mediedetaljer')),
+        const PopupMenuItem(value: 'download', child: Text('Lagre på telefonen')),
+        if (asset.owner == widget.gallery.owner && asset.tripId != null)
+          const PopupMenuItem(value: 'unshare', child: Text('Fjern egen deling')),
+      ]),
+  ));
+
   @override
   Widget build(BuildContext context) {
     if (!_current) { return const Center(child: Text('Åpne medier på nytt etter innlogging.')); }
@@ -215,27 +253,33 @@ class _MediaGalleryViewState extends State<MediaGalleryView> {
     if (asset != null) {
       return ListView(key: const ValueKey('gallery-preview'), padding: const EdgeInsets.fromLTRB(18, 10, 18, 24), children: [
         Align(alignment: Alignment.centerLeft, child: TextButton.icon(onPressed: _action ? null : () => setState(() => _preview = null), icon: const Icon(Icons.arrow_back), label: const Text('Tilbake til medier'))),
-        Text(asset.name, style: Theme.of(context).textTheme.titleLarge),
-        Text('${_location(asset)}\nDelt av: ${_uploader(asset)} · ${mediaSize(asset.bytes)}'),
-        if (asset.date != null) Text('Opplastet: ${asset.date!.toLocal().toString().split(' ').first}'),
-        const SizedBox(height: 12),
         GalleryPreview(key: ValueKey(asset.id), gallery: widget.gallery, asset: asset),
+        const SizedBox(height: 16),
+        Text(asset.name, style: Theme.of(context).textTheme.titleLarge),
+        Card(child: Padding(padding: const EdgeInsets.all(14), child: Column(children: [
+          _detail('Delt av', _uploader(asset)),
+          _detail('Tur / etappe', _location(asset)),
+          _detail('Opplastet', _dateLabel(asset)),
+          _detail('Filstørrelse', mediaSize(asset.bytes)),
+        ]))),
         const SizedBox(height: 12),
-        OutlinedButton.icon(onPressed: _action ? null : () => _download(asset), icon: const Icon(Icons.download_outlined), label: const Text('Lagre på telefonen')),
+        FilledButton.icon(onPressed: _action ? null : () => _download(asset), icon: const Icon(Icons.download_outlined), label: const Text('Lagre på telefonen')),
         if (asset.owner == widget.gallery.owner && asset.tripId != null) TextButton(onPressed: _action ? null : () => _unshare(asset), child: const Text('Fjern egen deling')),
         if (_action) const LinearProgressIndicator(),
         if (_notice != null) MediaWorkspaceNotice(_notice!),
       ]);
     }
     return ListView(key: const ValueKey('gallery-list'), padding: const EdgeInsets.fromLTRB(18, 10, 18, 24), children: [
-      if (widget.own) const MediaWorkspaceNotice('Viser egne ferdige servermedier fra alle enheter. Private skyopplastinger kommer senere.'),
+      if (widget.own && _loaded) Card(child: Padding(padding: const EdgeInsets.all(12), child: Row(children: [
+        _stat('Medier', _total), _stat('Bilder', _photos), _stat('Videoer', _videos),
+      ]))),
       if (_loadingTrips) const LinearProgressIndicator() else if (_tripError) ...[
         const MediaWorkspaceNotice('Kunne ikke hente tilgjengelige turer.'),
         OutlinedButton(onPressed: _loadTrips, child: const Text('Prøv igjen')),
       ] else Card(child: Padding(padding: const EdgeInsets.all(14), child: Column(children: [
         DropdownButtonFormField<String>(key: ValueKey('gallery-trip-$_trip'), initialValue: _trip ?? '', isExpanded: true,
           decoration: const InputDecoration(labelText: 'Tur'),
-          items: [DropdownMenuItem(value: '', child: Text(widget.own ? 'Alle egne servermedier' : 'Velg tur')),
+          items: [DropdownMenuItem(value: '', child: Text(widget.own ? 'Alle turer' : 'Velg tur')),
             for (final trip in _trips) DropdownMenuItem(value: trip.id, child: Text(trip.name, overflow: TextOverflow.ellipsis))],
           onChanged: _action ? null : (value) => _selectTrip(value == '' ? null : value)),
         if (_trip != null) ...[
@@ -251,27 +295,28 @@ class _MediaGalleryViewState extends State<MediaGalleryView> {
         ],
       ]))),
       if (!_loadingTrips && !_tripError && !_stageError && (widget.own || _trip != null)) ...[
-        Row(children: [Expanded(child: DropdownButtonFormField<String>(initialValue: _filter, isExpanded: true,
-          decoration: const InputDecoration(labelText: 'Medietype'), items: const [
-            DropdownMenuItem(value: 'all', child: Text('Alle medier')), DropdownMenuItem(value: 'photos', child: Text('Bilder')), DropdownMenuItem(value: 'videos', child: Text('Videoer'))],
-          onChanged: _loading || _action ? null : (value) => _reload(filter: value))),
+        Wrap(spacing: 6, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
+          for (final option in const [('all', 'Alle'), ('photos', 'Bilder'), ('videos', 'Videoer')])
+            ChoiceChip(label: Text(option.$2), selected: _filter == option.$1,
+              onSelected: _loading || _action ? null : (_) => _reload(filter: option.$1)),
           IconButton(tooltip: 'Oppdater medier', onPressed: _loading || _action ? null : () => _reload(), icon: const Icon(Icons.refresh)),
-          if (!widget.own) IconButton(tooltip: _grid ? 'Listevisning' : 'Rutenettvisning', onPressed: () => setState(() => _grid = !_grid), icon: Icon(_grid ? Icons.view_list_outlined : Icons.grid_view_outlined)),
+          IconButton(tooltip: _grid ? 'Listevisning' : 'Rutenettvisning', onPressed: () => setState(() => _grid = !_grid), icon: Icon(_grid ? Icons.view_list_outlined : Icons.grid_view_outlined)),
         ]),
-        if (_loaded) Padding(padding: const EdgeInsets.symmetric(vertical: 10), child: Text('$_total treff · $_photos bilder · $_videos videoer (hele utvalget)')),
+        if (_loaded) Padding(padding: const EdgeInsets.symmetric(vertical: 10), child: Text('$_total medier · Viser ${_assets.length}')),
         if (_notice != null) MediaWorkspaceNotice(_notice!),
         if (_action || _loading) const LinearProgressIndicator(),
         if (_error != null) ...[MediaWorkspaceNotice(_error!), TextButton(onPressed: _loadPage, child: const Text('Prøv igjen'))],
         if (_loaded && _assets.isEmpty && !_loading) const MediaWorkspaceNotice('Ingen medier funnet.'),
-        if (!widget.own && _grid) GridView.builder(shrinkWrap: true, physics: const NeverScrollableScrollPhysics(),
+        if (_grid) GridView.builder(shrinkWrap: true, physics: const NeverScrollableScrollPhysics(),
           gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 3, mainAxisSpacing: 8, crossAxisSpacing: 8),
           itemCount: _assets.length, itemBuilder: (context, index) {
             final asset = _assets[index];
             return Semantics(button: true, label: asset.name, child: InkWell(onTap: _action ? null : () => setState(() => _preview = asset), child: _thumb(asset)));
-          }) else for (final asset in _assets) Card(child: ListTile(
-            leading: SizedBox(width: 50, height: 50, child: _thumb(asset)), title: Text(asset.name, maxLines: 2, overflow: TextOverflow.ellipsis),
-            subtitle: Text('${_location(asset)}\n${mediaSize(asset.bytes)} · ${_uploader(asset)}${asset.date == null ? '' : ' · ${asset.date!.toLocal().toString().split(' ').first}'}'),
-            onTap: _action ? null : () => setState(() => _preview = asset), trailing: const Icon(Icons.chevron_right))),
+          }) else for (var index = 0; index < _assets.length; index++) ...[
+            if (index == 0 || _dateLabel(_assets[index]) != _dateLabel(_assets[index - 1]))
+              Padding(padding: const EdgeInsets.only(top: 12, bottom: 4), child: Text(_dateLabel(_assets[index]), style: Theme.of(context).textTheme.titleSmall)),
+            _assetTile(_assets[index]),
+          ],
         if (_loaded && _offset < _total && !_loading && _error == null) OutlinedButton(onPressed: _action ? null : _loadPage, child: const Text('Last flere medier')),
       ] else if (!_loadingTrips && !_tripError && !widget.own && _trip == null) const MediaWorkspaceNotice('Velg en tur for å se delte medier.'),
     ]);

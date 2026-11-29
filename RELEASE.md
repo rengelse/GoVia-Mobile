@@ -1,3 +1,9 @@
+# GoVia Mobile v0.1.168+169 – Media Gallery & Upload History UX
+
+- Shared gallery presentation: compact media-type chips, list/grid on both tabs, date-grouped list, server-provided counts, visible pagination and media-first detail view. Owner-scoped unshare and existing download actions reused.
+- Transfer history filters terminal jobs while active and pending jobs remain visible; suppresses zero-count summary labels. Existing queue, cancellation, recovery, APIs, navigation and cloud integration unchanged.
+- No new dependencies, backend or SQL changes. GitHub tag `v0.1.168`, Android versionCode 169. Flutter analyze, tests and device verification pending.
+
 # GoVia Mobile v0.1.167+168 – Mobile Media Core CI Repair
 
 - Fixes the reported curly_braces_in_flow_control_structures lint in media_upload_screen.dart. No functional changes or CI relaxation.
