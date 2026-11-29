@@ -249,12 +249,14 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> with WidgetsBindi
       transfers.setForeground(lifecycle == null || lifecycle == AppLifecycleState.resumed);
       transfers.addListener(_transferChanged);
       if (!transfers.loaded && !transfers.busy) unawaited(transfers.load());
-      if (!transfers.automaticRecovery) _networkChanges = Connectivity().onConnectivityChanged.listen((results) {
-        transfers.networkChanged(connected: results.any((r) => r != ConnectivityResult.none),
-          wifi: results.contains(ConnectivityResult.wifi));
-      }, onError: (Object _) {
-        transfers.networkChanged(connected: false, wifi: false);
-      });
+      if (!transfers.automaticRecovery) {
+        _networkChanges = Connectivity().onConnectivityChanged.listen((results) {
+          transfers.networkChanged(connected: results.any((r) => r != ConnectivityResult.none),
+            wifi: results.contains(ConnectivityResult.wifi));
+        }, onError: (Object _) {
+          transfers.networkChanged(connected: false, wifi: false);
+        });
+      }
     }
   }
 

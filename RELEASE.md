@@ -1,3 +1,14 @@
+# GoVia Mobile v0.1.165+166 – Media Recovery CI Repair Revision
+
+- Repack of v0.1.164 with a new release version; no functional or workflow changes.
+- GitHub tag `v0.1.165`, Android versionCode 166. CI and physical-device acceptance remain required.
+
+# GoVia Mobile v0.1.164+165 – Media Recovery CI Repair
+
+- Fixes the curly_braces_in_flow_control_structures lint reported by v0.1.163 CI in media_upload_screen.dart. No functional changes, dependencies, server deployment or SQL migration.
+- Previous CI reported 221 passing Flutter tests and successful native JVM tests, but failed Flutter analyze. New CI and physical-device recovery acceptance remain required.
+- GitHub tag `v0.1.164`, Android versionCode 165. Mobile Media Core Acceptance is deferred to the next release.
+
 # GoVia Mobile v0.1.163+164 – OS-Managed Transfer Recovery
 
 - Android Activity, dataSync service and a persisted JobScheduler recovery job share a single process-owned Flutter engine. Activity removal no longer destroys that engine or stops the transfer service. The sticky service can recreate the existing engine after process loss; the persisted network-constrained recovery job can wake the engine after process loss or reboot. Actual scheduling remains subject to Android limits, force-stop, battery settings, authentication and network policy.
