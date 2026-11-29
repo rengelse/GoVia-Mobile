@@ -26,7 +26,7 @@ void main() {
     expect(state, contains('_stageFromLooseJson'));
     expect(state, contains("'pending_trip_status_updates'"));
     expect(state, contains("row['status'] = meta['status'] ?? 'Fullført'"));
-    expect(state, contains("_persistLocalTripSnapshot(completed, owner)"));
+    expect(state, contains('_persistLocalTripSnapshot(completed, owner)'));
     expect(state, contains("_tripKey('pending_trip_status_updates', owner)"));
     expect(state, contains('TripStatus.planned'));
     expect(history, contains('Planlagte turer'));

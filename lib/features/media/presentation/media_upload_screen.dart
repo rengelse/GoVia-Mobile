@@ -336,9 +336,9 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> with WidgetsBindi
     if (gallery != null && _tab != 0) {
       return MediaWorkspaceLayout(title: 'Medier', header: tabs, actions: [
         IconButton(tooltip: 'Overføringer', icon: const Icon(Icons.history), onPressed: () => _openWorkspace(AppRoutes.mediaTransfers)),
-      ], children: const [], body: MediaGalleryView(key: ValueKey(_tab), gallery: gallery, own: _tab == 1,
+      ], body: MediaGalleryView(key: ValueKey(_tab), gallery: gallery, own: _tab == 1,
         loadTrips: widget.loadTrips, loadStages: widget.loadStages, participants: widget.participants ?? (_) => const [],
-        initialTrip: _tab == 1 ? null : (_tripId ?? widget.args.tripId), initialStage: _tab == 1 ? null : (_stageId ?? widget.args.stageId)));
+        initialTrip: _tab == 1 ? null : (_tripId ?? widget.args.tripId), initialStage: _tab == 1 ? null : (_stageId ?? widget.args.stageId)), children: const []);
     }
     return MediaWorkspaceLayout(title: gallery == null ? 'Last opp medier' : 'Medier', header: tabs, actions: [
       IconButton(tooltip: 'Overføringer', icon: const Icon(Icons.history),

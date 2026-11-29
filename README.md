@@ -1,3 +1,11 @@
+# GoVia Mobile v0.1.158+159 – Media Overview CI Repair
+
+- Resolves `sort_child_properties_last` in the media workspace by moving the unchanged `children` argument after `body`.
+- Resolves `prefer_single_quotes` in the profile/history contract test without changing the asserted string.
+- The submitted v0.1.157 CI log confirms all 207 Flutter tests, native JVM unit-test gate and both static gates passed; Flutter analyze failed on the two lint findings. No changes to functionality, tests' assertions, dependencies, backend, native code or CI gates.
+- GitHub tag `v0.1.158`, Android versionCode 159. New Flutter/Android CI and physical-device acceptance are still required.
+- Next planned release: v0.1.159 Personal Cloud Account Management.
+
 # GoVia Mobile v0.1.157+158 – Mobile Media Overview & Trip Gallery
 
 - Adds the Medier workspace with Last opp, Mine opplastinger and Delte medier tabs and direct trip/stage gallery access.
