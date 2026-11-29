@@ -31,6 +31,14 @@ class NewTripScreen extends StatelessWidget {
             ),
             _action(
               context,
+              Icons.cloud_upload_outlined,
+              'Last opp medier',
+              'Bilder og videoer til privat sky eller felleslagring.',
+              AppRoutes.mediaUpload,
+              GoViaColors.orange,
+            ),
+            _action(
+              context,
               Icons.qr_code_scanner_rounded,
               'Hent fra GoVia Desktop',
               'Skann sikker QR-kode.',

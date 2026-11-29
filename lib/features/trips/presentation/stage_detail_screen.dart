@@ -6,6 +6,7 @@ import '../../../core/widgets/govia_widgets.dart';
 import '../../../core/widgets/screen_scaffold.dart';
 import '../../../domain/models.dart';
 import '../../discover/presentation/publish_route_screen.dart';
+import '../../media/presentation/media_upload_screen.dart';
 
 class StageDetailScreen extends StatelessWidget {
   const StageDetailScreen({super.key, this.stage});
@@ -78,6 +79,12 @@ class StageDetailScreen extends StatelessWidget {
           const SizedBox(height: 10),
           OutlinedButton.icon(onPressed: () => Navigator.pushNamed(context, AppRoutes.routeOverview, arguments: s), icon: const Icon(Icons.map_outlined), label: const Text('Åpne ruteoversikt')),
         ],
+        const SizedBox(height: 10),
+        OutlinedButton.icon(
+          onPressed: () => Navigator.pushNamed(context, AppRoutes.mediaUpload,
+            arguments: MediaUploadArgs.forStage(s.id, AppScope.of(context).trips)),
+          icon: const Icon(Icons.cloud_upload_outlined), label: const Text('Last opp medier'),
+        ),
         if (official != null) ...[
           const SizedBox(height: 10),
           OutlinedButton.icon(onPressed: () => Navigator.pushNamed(context, AppRoutes.publishRoute, arguments: PublishRouteArgs(stage: s)), icon: const Icon(Icons.public), label: const Text('Publiser rute')),

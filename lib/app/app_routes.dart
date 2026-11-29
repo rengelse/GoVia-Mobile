@@ -26,5 +26,8 @@ class AppRoutes {
   static const publishRoute = '/publish-route';
   static const savedRoutes = '/saved-routes';
   static const myPublishedRoutes = '/my-published-routes';
+  static const mediaUpload = '/media-upload';
+  static const mediaCloudAccounts = '/media-cloud-accounts';
+  static const mediaTransfers = '/media-transfers';
   static const navigationSimulator = '/dev/navigation-simulator';
 }

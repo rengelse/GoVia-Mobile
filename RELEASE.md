@@ -1,3 +1,12 @@
+# GoVia Mobile v0.1.151+152 – Mobile Media Upload – Design & Workspace
+
+- Adds the approved media upload entry in Turer and shortcuts on trip/stage details, plus Skykontoer under Profil → Innstillinger.
+- Adds themed media upload, personal cloud accounts and transfer overview workspaces with real empty states and disabled unimplemented actions.
+- Loads trip/stage options through existing read-only authenticated API methods, without merging local caches or modifying active navigation. Selection is only a local draft.
+- No file selection, permissions, media transfer, OAuth or queue execution yet. No fake transfers or connected accounts.
+- Existing three-tab navigation, Android Auto, GPS, dependencies, backend and signing workflow unchanged.
+- GitHub tag `v0.1.151`, Android versionCode 152. Flutter and Android CI/device verification pending.
+
 # GoVia Mobile v0.1.150+151 – Architecture & Backend Alignment
 
 - Aligns the mobile trip repository call with the backend v0.86.650 manifest (`trip.listForUser`).

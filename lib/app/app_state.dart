@@ -31,6 +31,45 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<MediaBackendContract> discoverMediaBackend() =>
       MediaBackendContract.discover(api, () => auth.user?.id);
+  // Read-only workspace selectors. Do not merge unscoped local trip snapshots
+  // or change activeTrip/navigation state. Authorization for uploads remains server-side.
+  Future<List<Trip>> loadMediaWorkspaceTrips(String userId) async {
+    if (_isDisposed || !auth.signedIn || auth.user?.id != userId) {
+      throw StateError('Økten er endret.');
+    }
+    final result = await api.domain('trip', 'listForUser', const []);
+    if (_isDisposed || !auth.signedIn || auth.user?.id != userId) {
+      throw StateError('Økten er endret.');
+    }
+    final byId = <String, Trip>{};
+    for (final row in _unwrapList(result)) {
+      final id = (row['id'] ?? row['trip_id'] ?? '').toString().trim();
+      if (id.isNotEmpty) {
+        byId[id] = _tripFromLooseJson({...row, 'id': id}, includeLocalCompletion: false);
+      }
+    }
+    return List<Trip>.unmodifiable(byId.values);
+  }
+
+  Future<List<Stage>> loadMediaWorkspaceStages(String userId, String tripId) async {
+    if (_isDisposed || !auth.signedIn || auth.user?.id != userId || tripId.isEmpty) {
+      throw StateError('Økten eller turen er endret.');
+    }
+    final result = await api.domain('stage', 'listForTrip', [tripId]);
+    if (_isDisposed || !auth.signedIn || auth.user?.id != userId) {
+      throw StateError('Økten er endret.');
+    }
+    final byId = <String, Stage>{};
+    for (final row in _unwrapList(result)) {
+      final id = (row['id'] ?? row['stage_id'] ?? '').toString().trim();
+      if (id.isNotEmpty) {
+        byId[id] = _stageFromLooseJson({...row, 'id': id});
+      }
+    }
+    return byId.values.toList(growable: false)
+      ..sort((a, b) => a.day != b.day ? a.day.compareTo(b.day) : a.order.compareTo(b.order));
+  }
+
   StreamSubscription<dynamic>? _authSubscription;
   Timer? _platformNoticePollTimer;
   String? _platformNoticeUserId;
@@ -1789,13 +1828,13 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         'allow_route_ratings': value.allowRouteRatings,
       };
 
-  Trip _tripFromLooseJson(Map<String, dynamic> json) {
+  Trip _tripFromLooseJson(Map<String, dynamic> json, {bool includeLocalCompletion = true}) {
     final id = (json['id'] ?? json['trip_id'] ?? DateTime.now().microsecondsSinceEpoch).toString();
     final name = (json['name'] ?? json['title'] ?? 'Tur').toString();
     final start = (json['startLabel'] ?? json['start_label'] ?? json['start'] ?? 'Start').toString();
     final end = (json['destinationLabel'] ?? json['destination_label'] ?? json['destination'] ?? json['end_label'] ?? json['end'] ?? 'Mål').toString();
     final rawStatus = (json['status'] ?? '').toString().trim().toLowerCase();
-    final locallyCompleted = (store.readJson('completed_trip_ids') ?? const <String, dynamic>{}).containsKey(id);
+    final locallyCompleted = includeLocalCompletion && (store.readJson('completed_trip_ids') ?? const <String, dynamic>{}).containsKey(id);
     final status = locallyCompleted
         ? TripStatus.completed
         : switch (rawStatus) {

@@ -5,6 +5,7 @@ import '../../../core/theme/govia_theme.dart';
 import '../../../core/widgets/govia_widgets.dart';
 import '../../../core/widgets/screen_scaffold.dart';
 import '../../../domain/models.dart';
+import '../../media/presentation/media_upload_screen.dart';
 
 class TripDetailScreen extends StatelessWidget {
   const TripDetailScreen({super.key, this.trip});
@@ -39,6 +40,11 @@ class TripDetailScreen extends StatelessWidget {
         const SizedBox(height: 14),
       ],
       Row(children: [MetricCard(label: 'Etapper', value: '${stages.length}', icon: Icons.route, color: GoViaColors.orange), const SizedBox(width: 10), MetricCard(label: 'Deltakere', value: '${value.participants.length}', icon: Icons.groups_2_outlined)]),
+      const SizedBox(height: 14),
+      SizedBox(width: double.infinity, child: OutlinedButton.icon(
+        onPressed: () => Navigator.pushNamed(context, AppRoutes.mediaUpload, arguments: MediaUploadArgs(tripId: value.id)),
+        icon: const Icon(Icons.cloud_upload_outlined), label: const Text('Last opp medier'),
+      )),
       const SizedBox(height: 22), SectionTitle('Etapper', trailing: TextButton(onPressed: () => Navigator.pushNamed(context, AppRoutes.stages, arguments: value), child: const Text('Alle'))),
       for (final s in stages) _stageRow(context, s),
       const SizedBox(height: 16), Row(children: [Expanded(child: OutlinedButton.icon(onPressed: () => Navigator.pushNamed(context, AppRoutes.participants), icon: const Icon(Icons.group_outlined), label: const Text('Deltakere'))), const SizedBox(width: 10), Expanded(child: OutlinedButton.icon(onPressed: () => Navigator.pushNamed(context, AppRoutes.weather), icon: const Icon(Icons.cloud_outlined), label: const Text('Vær')))]),

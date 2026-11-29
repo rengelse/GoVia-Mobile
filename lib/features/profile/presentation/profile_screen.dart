@@ -399,6 +399,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
               _androidAutoThemeLabel(state.androidAutoThemeMode),
               onTap: _selectAndroidAutoTheme,
             ),
+            const SizedBox(height: 18),
+            const SectionTitle('Medier'),
+            _settingTile(Icons.cloud_outlined, 'Skykontoer', 'Personlig skylagring',
+              onTap: () => Navigator.pushNamed(context, AppRoutes.mediaCloudAccounts)),
           ],
           if (widget.section == ProfileSection.privacy) ...[
             const SectionTitle('Personvern og deling'),
