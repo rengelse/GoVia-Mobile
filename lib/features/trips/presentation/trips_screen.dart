@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../../app/app_scope.dart';
 import '../../../core/theme/govia_theme.dart';
 import '../../../domain/models.dart';
+import 'downloaded_trip_screen.dart';
 
 // A user-selected filter takes precedence over this automatic initial view.
 TripStatus defaultTripStatus(Map<TripStatus, int> counts) {
@@ -51,6 +52,18 @@ class _TripsScreenState extends State<TripsScreen> {
               style: TextStyle(color: state.offline ? GoViaColors.orange : GoViaColors.muted),
             ),
           const SizedBox(height: 18),
+          if (state.downloadedTrips.isNotEmpty) ...[
+            Card(child: ExpansionTile(
+              leading: const Icon(Icons.offline_pin),
+              title: Text('Nedlastede turer (${state.downloadedTrips.length})'),
+              children: [for (final trip in state.downloadedTrips) ListTile(
+                title: Text(trip.name), subtitle: Text('${trip.start} → ${trip.end}'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => DownloadedTripScreen(tripId: trip.id, session: state.tripSessionGeneration))),
+              )],
+            )),
+            const SizedBox(height: 12),
+          ],
           _StatusSelector(counts: counts, selected: selected, onSelected: (value) => setState(() => _selected = value)),
           const SizedBox(height: 22),
           Row(

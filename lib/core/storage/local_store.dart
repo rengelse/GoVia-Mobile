@@ -7,6 +7,21 @@ class LocalStore {
   static Future<LocalStore> create() async => LocalStore(await SharedPreferences.getInstance());
 
   Future<void> writeJson(String key, Object value) => _prefs.setString(key, jsonEncode(value));
+  Future<void> writeVerifiedJson(String key, Object value) async {
+    final previous = _prefs.getString(key);
+    try {
+      if (!await _prefs.setString(key, jsonEncode(value))) {
+        throw StateError('Lokal lagring feilet.');
+      }
+    } catch (_) {
+      if (previous == null) {
+        await _prefs.remove(key);
+      } else {
+        await _prefs.setString(key, previous);
+      }
+      rethrow;
+    }
+  }
   Map<String, dynamic>? readJson(String key) {
     final text = _prefs.getString(key);
     if (text == null) return null;

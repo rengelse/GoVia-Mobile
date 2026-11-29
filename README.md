@@ -1,3 +1,12 @@
+# GoVia Mobile v0.1.160+161 – Complete Trip Download
+
+- Adds explicit download, update, open and removal of account-scoped read-only trip copies. Downloads are listed separately under Mine turer and do not depend on the cloud trip list.
+- Uses existing trip, membership and stage APIs and snapshot codecs. Failed fetches do not replace a prior copy; empty stage responses cannot overwrite a known nonempty trip. Confirmed owner deletion invalidates the download. Local removal never calls server deletion.
+- Includes existing modeled trip, stage, route geometry, maneuvers, waypoints/POI/stop and participant data. Map areas remain separate. No travel document endpoint or separate accommodation/activity contract exists in the supplied client; those are not included. Downloaded view is read-only, not a separate offline navigation engine.
+- Previously downloaded read-only data is retained on list omission; it grants no live access. No new background sync, dependencies, native code or server changes. Uses existing SharedPreferences storage, not a dedicated file-backed media store.
+- Added regression tests for omission, failed update, account separation and local removal. Flutter/Android CI and device acceptance not executed in the packaging environment.
+- GitHub tag `v0.1.160`, Android versionCode 161.
+
 # GoVia Mobile v0.1.159+160 – UX & Information Architecture Cleanup
 
 - Prioritizes ongoing trips; respects an explicitly selected trip status. Consolidates legacy history into the canonical trip list while preserving dates and all status filters.

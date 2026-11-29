@@ -6,6 +6,7 @@ import '../../../core/widgets/govia_widgets.dart';
 import '../../../core/widgets/screen_scaffold.dart';
 import '../../../domain/models.dart';
 import '../../media/presentation/media_upload_screen.dart';
+import 'downloaded_trip_screen.dart';
 import '../../media/presentation/trip_media_card.dart';
 
 class TripDetailScreen extends StatelessWidget {
@@ -24,7 +25,7 @@ class TripDetailScreen extends StatelessWidget {
     final value = matching;
     if (value == null) return const GoViaScreen(title: 'Tur', child: Text('Ingen tur valgt.'));
     final stages = [...value.stages]..sort((a,b) => a.day != b.day ? a.day.compareTo(b.day) : a.order.compareTo(b.order));
-    return GoViaScreen(title: value.name, actions: [IconButton(onPressed: () => Navigator.pushNamed(context, AppRoutes.offline, arguments: value.id), icon: const Icon(Icons.download_for_offline_outlined))], child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+    return GoViaScreen(title: value.name, actions: [IconButton(onPressed: () => Navigator.pushNamed(context, AppRoutes.offline, arguments: value.id), tooltip: 'Offline kart', icon: const Icon(Icons.download_for_offline_outlined))], child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       RouteMapCard(height: 250, points: _tripGeometry(stages), waypoints: [for (final stage in stages) ...stage.waypoints], label: '${value.start} → ${value.end}'), const SizedBox(height: 16),
       if (stages.isNotEmpty) ...[
         SizedBox(
@@ -50,6 +51,8 @@ class TripDetailScreen extends StatelessWidget {
         const SizedBox(height: 14),
       ],
       Row(children: [MetricCard(label: 'Etapper', value: '${stages.length}', icon: Icons.route, color: GoViaColors.orange), const SizedBox(width: 10), MetricCard(label: 'Deltakere', value: '${value.participants.length}', icon: Icons.groups_2_outlined)]),
+      const SizedBox(height: 14),
+      TripDownloadActions(tripId: value.id),
       const SizedBox(height: 14),
       TripMediaCard(key: ValueKey(value.id), trip: value),
       SizedBox(width: double.infinity, child: OutlinedButton.icon(

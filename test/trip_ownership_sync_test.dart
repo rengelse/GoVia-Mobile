@@ -252,4 +252,37 @@ void main() {
     expect(backend.deleteCalls, 0);
   });
 
+  test('manual download survives omission, failed update and account switch', () async {
+    final backend = _Backend();
+    final auth = _Auth();
+    final state = await stateFor(auth, backend);
+    await state.downloadCompleteTrip('owned');
+    final saved = state.tripDownloadedAt('owned');
+    expect(saved, isNotNull);
+    backend.trips.removeWhere((row) => row['id'] == 'owned');
+    await state.refreshCloud();
+    expect(state.tripById('owned'), isNull);
+    expect(state.downloadedTrips.single.id, 'owned');
+    await expectLater(state.downloadCompleteTrip('owned'), throwsStateError);
+    expect(state.tripDownloadedAt('owned'), saved);
+    auth.change('bob');
+    expect(state.downloadedTrips, isEmpty);
+    auth.change('alice');
+    expect(state.downloadedTrips.single.id, 'owned');
+    await state.removeDownloadedTrip('owned');
+    expect(state.downloadedTrips, isEmpty);
+    expect(backend.deleteCalls, 0);
+  });
+
+  test('local download does not delete the original trip on removal', () async {
+    final backend = _Backend();
+    final state = await stateFor(_Auth(), backend);
+    await state.addLocalTrip(draft('mobile-trip-download'));
+    await state.downloadCompleteTrip('mobile-trip-download');
+    expect(state.downloadedTrips.single.id, 'mobile-trip-download');
+    await state.removeDownloadedTrip('mobile-trip-download');
+    expect(state.tripById('mobile-trip-download'), isNotNull);
+    expect(backend.deleteCalls, 0);
+  });
+
 }

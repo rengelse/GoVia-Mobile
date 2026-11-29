@@ -1352,6 +1352,95 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     if (thunder) await alert('thunder', 'Tordenvær langs turen', 'Det er meldt tordenvær langs ${trip.name}.');
   }
 
+  // Explicit downloads are read-only and never participate in cloud authority,
+  // mutation queues, ordinary cache replacement or Android Auto exports.
+  bool tripDownloadBusy = false;
+  Map<String, dynamic> _downloadRecords(String owner) =>
+      store.readJson(_tripKey('manual_trip_downloads', owner)) ?? <String, dynamic>{};
+
+  List<Trip> get downloadedTrips {
+    final owner = _tripOwner;
+    if (owner == null) return const [];
+    final result = <Trip>[];
+    for (final entry in _downloadRecords(owner).entries) {
+      try {
+        final record = entry.value as Map;
+        final trip = _tripFromSnapshot(Map<String, dynamic>.from(record['trip'] as Map));
+        if (trip.id == entry.key && !_tripDeleted(owner, trip.id) &&
+            (trip.ownerId == owner || trip.participants.any((p) => p.id == owner))) {
+          result.add(trip);
+        }
+      } catch (_) { /* Ignore unreadable records, not other downloads. */ }
+    }
+    return result..sort((a, b) => b.startDate.compareTo(a.startDate));
+  }
+
+  DateTime? tripDownloadedAt(String id) {
+    final owner = _tripOwner;
+    if (owner == null || !downloadedTrips.any((trip) => trip.id == id)) return null;
+    final record = _downloadRecords(owner)[id];
+    return record is Map ? _parseDate(record['downloadedAt']) : null;
+  }
+
+  Future<void> downloadCompleteTrip(String id) async {
+    final owner = _tripOwner;
+    if (owner == null || tripDownloadBusy || _deletingTrips.contains(id)) {
+      throw StateError('Nedlasting er ikke tilgjengelig akkurat nå.');
+    }
+    final generation = _tripSessionGeneration;
+    bool current() => _tripSessionCurrent(owner, generation) &&
+        !_tripDeleted(owner, id) && !_deletingTrips.contains(id);
+    tripDownloadBusy = true;
+    notifyListeners();
+    try {
+      final existing = tripById(id);
+      Trip snapshot;
+      if (existing != null && existing.localOnly && existing.ownerId == owner) {
+        snapshot = existing;
+      } else {
+        final rows = await _loadPersonalTripRows(owner, current);
+        if (!current()) throw StateError('Økten er endret.');
+        final row = rows.where((row) => tripRowId(row) == id).firstOrNull;
+        if (row == null) throw StateError('Turen kunne ikke hentes. Lokal kopi beholdes.');
+        final base = _tripFromLooseJson(row);
+        final response = await api.domainForSession('membership', 'listForTrip', [id, {'status': 'active'}], current);
+        final roles = activeTripRoles(id, base.ownerId, _verifiedTripRows(response));
+        if (!roles.containsKey(owner)) throw StateError('Tilgang til turen kunne ikke bekreftes.');
+        final stages = await loadMediaWorkspaceStages(owner, id);
+        final previous = downloadedTrips.where((trip) => trip.id == id).firstOrNull ?? existing;
+        if (stages.isEmpty && (previous?.stages.isNotEmpty ?? false)) {
+          throw StateError('Etappene mangler i svaret. Lokal kopi beholdes.');
+        }
+        final participants = [for (final entry in roles.entries)
+          Participant(id: entry.key, role: entry.value,
+            name: existing?.participants.where((p) => p.id == entry.key).firstOrNull?.name ??
+                (entry.key == owner ? 'Du' : 'GoVia-bruker'))];
+        snapshot = _copyTrip(base, stages: stages, participants: participants);
+      }
+      if (!current()) throw StateError('Økten er endret.');
+      final records = _downloadRecords(owner);
+      records[id] = {'trip': _tripToSnapshot(snapshot), 'downloadedAt': DateTime.now().toUtc().toIso8601String()};
+      await store.writeVerifiedJson(_tripKey('manual_trip_downloads', owner), records);
+    } finally {
+      tripDownloadBusy = false;
+      if (!_isDisposed) notifyListeners();
+    }
+  }
+
+  Future<void> removeDownloadedTrip(String id) async {
+    final owner = _tripOwner;
+    if (owner == null || tripDownloadBusy) throw StateError('Vent til nedlastingen er ferdig.');
+    tripDownloadBusy = true;
+    notifyListeners();
+    try {
+      final records = _downloadRecords(owner)..remove(id);
+      await store.writeVerifiedJson(_tripKey('manual_trip_downloads', owner), records);
+    } finally {
+      tripDownloadBusy = false;
+      if (!_isDisposed) notifyListeners();
+    }
+  }
+
   Future<void> selectTrip(Trip trip) async {
     final owner = _tripOwner;
     if (owner == null) return;
@@ -1502,7 +1591,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     final generation = _tripSessionGeneration;
     bool current() => _tripSessionCurrent(owner, generation);
     final latest = trips.where((item) => item.id == trip.id).firstOrNull;
-    if (latest == null || !canDeleteTrip(latest)) {
+    if (latest == null || !canDeleteTrip(latest) || tripDownloadBusy) {
       throw StateError('Bare tureier kan slette denne turen.');
     }
     _deletingTrips.add(latest.id);
@@ -1522,7 +1611,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       deleted[latest.id] = true;
       await store.writeJson(tombstoneKey, deleted);
       // Purge only this account's cache. Never remove other accounts' data.
-      for (final name in ['local_trip_snapshots', 'cloud_trip_snapshots', 'pending_trip_status_updates']) {
+      for (final name in ['local_trip_snapshots', 'cloud_trip_snapshots', 'pending_trip_status_updates', 'manual_trip_downloads']) {
         final key = _tripKey(name, owner);
         final snapshots = store.readJson(key) ?? <String, dynamic>{};
         if (snapshots.remove(latest.id) != null) await store.writeJson(key, snapshots);
