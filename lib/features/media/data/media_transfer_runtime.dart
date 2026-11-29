@@ -17,13 +17,17 @@ class MediaTransferRuntime {
   SharedMediaTransfers? _controller;
   StreamSubscription<List<ConnectivityResult>>? _network;
   bool _serviceRequested = false;
+  bool _idleReported = false;
   int _lastProgress = -1;
   SharedMediaTransfers? get controller => _controller;
 
   void accountChanged() {
     dispose();
     final owner = auth.user?.id;
-    if (owner == null) return;
+    if (owner == null) {
+      if (Platform.isAndroid) unawaited(_notify('stop', 0));
+      return;
+    }
     final session = generation();
     bool current() => auth.user?.id == owner && generation() == session;
     final engine = SharedMediaTransfers(owner: owner, isCurrent: current,
@@ -50,12 +54,14 @@ class MediaTransferRuntime {
     final engine = _controller;
     if (!Platform.isAndroid || engine == null) return;
     final running = engine.queueRunning || engine.automaticPending;
+    if (running) _idleReported = false;
     final progress = (engine.summary.fraction * 100).round().clamp(0, 100).toInt();
     if (running && (!_serviceRequested || progress != _lastProgress)) {
       _serviceRequested = true; _lastProgress = progress;
       unawaited(_notify('update', progress));
-    } else if (!running && _serviceRequested) {
-      _serviceRequested = false; _lastProgress = -1;
+    } else if (!running && engine.loaded && !engine.busy && !_idleReported) {
+      // Only disarm after the journal has been read or the pause committed.
+      _idleReported = true; _serviceRequested = false; _lastProgress = -1;
       unawaited(_notify('stop', 0));
     }
   }
@@ -73,6 +79,6 @@ class MediaTransferRuntime {
     _controller?.removeListener(_changed);
     _controller?.dispose(); _controller = null;
     if (_serviceRequested) unawaited(_notify('stop', 0));
-    _serviceRequested = false; _lastProgress = -1;
+    _serviceRequested = false; _idleReported = false; _lastProgress = -1;
   }
 }

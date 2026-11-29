@@ -11,7 +11,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 
-/** Keeps the existing Flutter transfer engine scheduled while the process lives. */
+/** Keeps the shared transfer engine scheduled and restores it after a sticky restart. */
 class MediaTransferService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     override fun onBind(intent: Intent?): IBinder? = null
@@ -35,7 +35,8 @@ class MediaTransferService : Service() {
                 acquire(6 * 60 * 60 * 1000L)
             }
         }
-        return START_NOT_STICKY
+        MediaEngineHost.obtain(applicationContext)
+        return START_STICKY
     }
     override fun onTimeout(startId: Int, fgsType: Int) { stopSelf() }
     override fun onDestroy() {

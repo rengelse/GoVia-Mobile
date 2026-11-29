@@ -398,6 +398,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     if (!const {'system', 'light', 'dark'}.contains(androidAutoThemeMode)) androidAutoThemeMode = 'system';
     notifications = notificationRepository.load();
     _handlePlatformUserChange();
+    if (!auth.signedIn) mediaRuntime.accountChanged();
     navigationLanguage = store.readString('navigation_language') ?? 'auto';
     if (!const {'auto', 'nb', 'en'}.contains(navigationLanguage)) navigationLanguage = 'auto';
     notifyListeners();

@@ -88,7 +88,7 @@ jobs:
             adb devices -l
             adb -s "emulator-${EMULATOR_PORT}" get-state
             test "$(adb -s "emulator-${EMULATOR_PORT}" shell getprop sys.boot_completed | tr -d '\r')" = "1"
-            gradle :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=no.govia.mobile.car.FerrostarProductionRuntimeTest --no-daemon --build-cache --stacktrace
+            gradle :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=no.govia.mobile.car.FerrostarProductionRuntimeTest,no.govia.mobile.MediaRecoveryJobTest --no-daemon --build-cache --stacktrace
       - name: Dump connected Android test diagnostics
         if: failure()
         working-directory: android

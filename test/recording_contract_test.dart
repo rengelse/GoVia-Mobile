@@ -5,7 +5,7 @@ void main() {
   test('phone recording uses persistent native foreground recorder', () {
     final screen = File('lib/features/new_trip/presentation/record_ride_screen.dart').readAsStringSync();
     final state = File('lib/app/app_state.dart').readAsStringSync();
-    final activity = File('android/app/src/main/kotlin/no/govia/mobile/MainActivity.kt').readAsStringSync();
+    final activity = File('android/app/src/main/kotlin/no/govia/mobile/MediaEngineHost.kt').readAsStringSync();
     final service = File('android/app/src/main/kotlin/no/govia/mobile/car/CarRideRecordingService.kt').readAsStringSync();
     final bridge = File('android/app/src/main/kotlin/no/govia/mobile/CarBridgeStore.kt').readAsStringSync();
     final repo = File('android/app/src/main/kotlin/no/govia/mobile/car/GoViaCarRepository.kt').readAsStringSync();

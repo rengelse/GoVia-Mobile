@@ -1,3 +1,10 @@
+# GoVia Mobile v0.1.163+164 – OS-Managed Transfer Recovery
+
+- Android Activity, dataSync service and a persisted JobScheduler recovery job share a single process-owned Flutter engine. Activity removal no longer destroys that engine or stops the transfer service. The sticky service can recreate the existing engine after process loss; the persisted network-constrained recovery job can wake the engine after process loss or reboot. Actual scheduling remains subject to Android limits, force-stop, battery settings, authentication and network policy.
+- The original Dart queue, account/session checks, staged files, resumable API, request IDs and server offsets remain authoritative. Native recovery registers before attempting the foreground service and disarms when the loaded journal is idle or the account is signed out. No second uploader or new dependency. Native context-only bridges now register with the shared engine before Dart starts; activity-specific navigation remains attached to Activity.
+- Adds native scheduling instrumentation and source-contract tests. Physical-device acceptance, Flutter analyze/test and Android compilation remain required; no claim of guaranteed uninterrupted upload or measured throughput. No backend, SQL, Desktop or cloud integration changes.
+- GitHub tag `v0.1.163`, Android versionCode 164. Do not mark Mobile Media Core Acceptance complete until real background/reboot/account isolation tests pass.
+
 # GoVia Mobile v0.1.162+163 – Background Transfer Completion, Recovery & Performance (partial)
 
 - One account-session transfer controller replaces route-owned controllers. Leaving the media workspace no longer disposes or pauses the engine. Existing API, journal, chunk protocol and request IDs are reused.
