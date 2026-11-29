@@ -8,7 +8,7 @@ void main() {
     final profile = File('lib/features/profile/presentation/profile_screen.dart').readAsStringSync();
     final auth = File('lib/features/auth/auth_service.dart').readAsStringSync();
 
-    expect(state, contains("api.domain('profile', 'getById'"));
+    expect(state, contains("api.domainForSession('profile', 'getById'"));
     expect(state, contains("api.domain('profile', 'update'"));
     expect(state, contains("'preferred_transport_mode'"));
     expect(state, contains("'location_sharing'"));
@@ -22,11 +22,12 @@ void main() {
     final state = File('lib/app/app_state.dart').readAsStringSync();
     final history = File('lib/features/history/presentation/history_screen.dart').readAsStringSync();
 
-    expect(state, contains("api.domain('stage', 'listForTrip'"));
+    expect(state, contains("api.domainForSession('stage', 'listForTrip'"));
     expect(state, contains('_stageFromLooseJson'));
     expect(state, contains("'pending_trip_status_updates'"));
-    expect(state, contains("current['status'] = meta['status'] ?? 'Fullført'"));
-    expect(state, contains("store.writeJson('completed_trip_snapshots'"));
+    expect(state, contains("row['status'] = meta['status'] ?? 'Fullført'"));
+    expect(state, contains("_persistLocalTripSnapshot(completed, owner)"));
+    expect(state, contains("_tripKey('pending_trip_status_updates', owner)"));
     expect(state, contains('TripStatus.planned'));
     expect(history, contains('Planlagte turer'));
     expect(history, contains('Pågående turer'));

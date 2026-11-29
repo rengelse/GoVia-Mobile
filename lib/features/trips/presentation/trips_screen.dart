@@ -55,7 +55,7 @@ class _TripsScreenState extends State<TripsScreen> {
             for (final trip in trips) ...[
               _TripCard(
                 trip: trip,
-                canDelete: trip.ownerId.isEmpty || trip.ownerId == state.auth.user?.id,
+                canDelete: state.canDeleteTrip(trip),
                 onDelete: () => _deleteTrip(context, trip),
               ),
               const SizedBox(height: 10),
@@ -68,6 +68,8 @@ class _TripsScreenState extends State<TripsScreen> {
 
   Future<void> _deleteTrip(BuildContext context, Trip trip) async {
     final state = AppScope.of(context);
+    final session = state.tripSessionGeneration;
+    final owner = state.auth.user?.id;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -83,14 +85,14 @@ class _TripsScreenState extends State<TripsScreen> {
         ],
       ),
     );
-    if (confirmed != true || !context.mounted) return;
+    if (confirmed != true || !context.mounted || state.auth.user?.id != owner || state.tripSessionGeneration != session) return;
     try {
       await state.deleteOwnTrip(trip);
-      if (context.mounted) {
+      if (context.mounted && state.auth.user?.id == owner && state.tripSessionGeneration == session) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Turen er slettet.')));
       }
     } catch (error) {
-      if (context.mounted) {
+      if (context.mounted && state.auth.user?.id == owner && state.tripSessionGeneration == session) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Kunne ikke slette turen: $error')));
       }
     }
@@ -148,9 +150,11 @@ class _TripCard extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: () async {
-          await AppScope.of(context).selectTrip(trip);
-          if (context.mounted) {
-            Navigator.pushNamed(context, '/trip', arguments: trip);
+          final state = AppScope.of(context);
+          final session = state.tripSessionGeneration;
+          await state.selectTrip(trip);
+          if (context.mounted && state.tripSessionGeneration == session && state.activeTrip?.id == trip.id) {
+            Navigator.pushNamed(context, '/trip', arguments: state.activeTrip);
           }
         },
         child: Padding(

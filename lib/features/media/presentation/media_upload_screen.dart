@@ -8,20 +8,23 @@ import '../../../app/app_scope.dart';
 import '../../../core/widgets/govia_widgets.dart';
 import '../../../domain/models.dart';
 import '../data/media_selection.dart';
+import '../data/media_gallery.dart';
 import '../data/shared_media_api.dart';
 import '../data/shared_media_transfers.dart';
 import 'media_transfers_screen.dart';
+import 'media_gallery_view.dart';
 import 'media_workspace_layout.dart';
 import 'selected_media_preview.dart';
 
 class MediaUploadArgs {
-  const MediaUploadArgs({this.tripId, this.stageId});
+  const MediaUploadArgs({this.tripId, this.stageId, this.showGallery = false});
+  final bool showGallery;
   final String? tripId;
   final String? stageId;
 
-  factory MediaUploadArgs.forStage(String stageId, List<Trip> trips) {
+  factory MediaUploadArgs.forStage(String stageId, List<Trip> trips, {bool showGallery = false}) {
     final parents = trips.where((trip) => trip.stages.any((stage) => stage.id == stageId)).toList();
-    return MediaUploadArgs(tripId: parents.length == 1 ? parents.single.id : null, stageId: stageId);
+    return MediaUploadArgs(tripId: parents.length == 1 ? parents.single.id : null, stageId: stageId, showGallery: showGallery);
   }
 }
 
@@ -40,9 +43,10 @@ class _MediaUploadWorkspaceState extends State<MediaUploadWorkspace> {
   bool _initialized = false;
   bool _invalidated = false;
   SharedMediaTransfers? _transfers;
+  MediaGallery? _gallery;
 
   @override
-  void dispose() { _transfers?.dispose(); super.dispose(); }
+  void dispose() { _gallery?.api.abort(); _transfers?.dispose(); super.dispose(); }
 
   @override
   Widget build(BuildContext context) {
@@ -58,6 +62,7 @@ class _MediaUploadWorkspaceState extends State<MediaUploadWorkspace> {
     }
     if (_invalidated) {
       _transfers?.pause();
+      _gallery?.api.abort();
       return const MediaWorkspaceLayout(title: 'Last opp medier', children: [
         MediaWorkspaceNotice('Logg inn og åpne medieopplasting på nytt.'),
       ]);
@@ -71,7 +76,11 @@ class _MediaUploadWorkspaceState extends State<MediaUploadWorkspace> {
         final results = await Connectivity().checkConnectivity();
         return wifiOnly ? results.contains(ConnectivityResult.wifi) : results.any((r) => r != ConnectivityResult.none);
       });
+    _gallery ??= MediaGallery(owner: owner, isCurrent: sessionCurrent,
+      api: SharedMediaApi(isCurrent: sessionCurrent, token: (refresh) => state.auth.mediaAccessToken(owner, refresh: refresh)));
     return MediaUploadScreen(
+      gallery: _gallery,
+      participants: (id) => state.trips.where((t) => t.id == id).expand((t) => t.participants).toList(),
       args: widget.args,
       transfers: _transfers,
       loadTrips: () => state.loadMediaWorkspaceTrips(owner),
@@ -85,7 +94,9 @@ class _MediaUploadWorkspaceState extends State<MediaUploadWorkspace> {
 enum _Destination { privateCloud, shared }
 
 class MediaUploadScreen extends StatefulWidget {
-  const MediaUploadScreen({super.key, required this.loadTrips, required this.loadStages, this.args = const MediaUploadArgs(), this.selectionSource, this.isCurrent, this.transfers});
+  const MediaUploadScreen({super.key, required this.loadTrips, required this.loadStages, this.args = const MediaUploadArgs(), this.selectionSource, this.isCurrent, this.transfers, this.gallery, this.participants});
+  final MediaGallery? gallery;
+  final List<Participant> Function(String)? participants;
   final SharedMediaTransfers? transfers;
   final MediaSelectionSource? selectionSource;
   final bool Function()? isCurrent;
@@ -98,6 +109,7 @@ class MediaUploadScreen extends StatefulWidget {
 }
 
 class _MediaUploadScreenState extends State<MediaUploadScreen> with WidgetsBindingObserver {
+  late int _tab;
   _Destination _destination = _Destination.shared;
   bool _wifiOnly = true;
   List<Trip> _trips = const [];
@@ -215,7 +227,7 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> with WidgetsBindi
   }
 
   void _openWorkspace(String route) {
-    if (!_current || _locked) return;
+    if (!_current || _selecting || (_busy && route != AppRoutes.mediaTransfers)) return;
     setState(() => _preview = null);
     if (route == AppRoutes.mediaTransfers && _transfers != null) {
       Navigator.pushNamed(context, route, arguments: _transfers);
@@ -234,6 +246,7 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> with WidgetsBindi
   @override
   void initState() {
     super.initState();
+    _tab = widget.args.showGallery && widget.gallery != null ? 2 : 0;
     _selectionSource = widget.selectionSource ?? DeviceMediaSelectionSource();
     _loadTrips();
     final transfers = _transfers;
@@ -244,11 +257,11 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> with WidgetsBindi
       transfers.addListener(_transferChanged);
       unawaited(transfers.load());
       _networkChanges = Connectivity().onConnectivityChanged.listen((results) {
-        final active = transfers.active;
-        if (active != null && (active.wifiOnly ? !results.contains(ConnectivityResult.wifi) : results.every((r) => r == ConnectivityResult.none))) {
-          transfers.pause();
-        }
-      }, onError: (Object _) { if (transfers.active?.wifiOnly == true) transfers.pause(); });
+        transfers.networkChanged(connected: results.any((r) => r != ConnectivityResult.none),
+          wifi: results.contains(ConnectivityResult.wifi));
+      }, onError: (Object _) {
+        transfers.networkChanged(connected: false, wifi: false);
+      });
     }
   }
 
@@ -312,7 +325,22 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> with WidgetsBindi
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    return MediaWorkspaceLayout(title: 'Last opp medier', actions: [
+    final gallery = widget.gallery;
+    final tabs = gallery == null ? null : Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: Row(children: [
+      for (final (index, label) in ['Last opp', 'Mine opplastinger', 'Delte medier'].indexed)
+        Expanded(child: Semantics(selected: _tab == index, child: TextButton(onPressed: _selecting ? null : () => setState(() { _tab = index; _preview = null; }),
+          style: TextButton.styleFrom(foregroundColor: _tab == index ? colors.primary : colors.onSurfaceVariant),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [Text(label, textAlign: TextAlign.center), const SizedBox(height: 5),
+            Container(height: 3, color: _tab == index ? colors.primary : Colors.transparent)])))),
+    ]));
+    if (gallery != null && _tab != 0) {
+      return MediaWorkspaceLayout(title: 'Medier', header: tabs, actions: [
+        IconButton(tooltip: 'Overføringer', icon: const Icon(Icons.history), onPressed: () => _openWorkspace(AppRoutes.mediaTransfers)),
+      ], children: const [], body: MediaGalleryView(key: ValueKey(_tab), gallery: gallery, own: _tab == 1,
+        loadTrips: widget.loadTrips, loadStages: widget.loadStages, participants: widget.participants ?? (_) => const [],
+        initialTrip: _tab == 1 ? null : (_tripId ?? widget.args.tripId), initialStage: _tab == 1 ? null : (_stageId ?? widget.args.stageId)));
+    }
+    return MediaWorkspaceLayout(title: gallery == null ? 'Last opp medier' : 'Medier', header: tabs, actions: [
       IconButton(tooltip: 'Overføringer', icon: const Icon(Icons.history),
         onPressed: _selecting ? null : () => _openWorkspace(AppRoutes.mediaTransfers)),
     ], children: [
@@ -370,14 +398,14 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> with WidgetsBindi
         if (_transfers!.quotaKnown) Text(_transfers!.availableBytes == null ? 'Ingen fast kvotegrense rapportert' : 'Ledig lagring: ${mediaSize(_transfers!.availableBytes!)}'),
         if (!_busy) TextButton(onPressed: () => _transfers!.refreshQuota(_wifiOnly), child: const Text('Kontroller lagringskvote')),
         if (!_transfers!.loaded && !_busy) TextButton(onPressed: _transfers!.load, child: const Text('Last overføringer på nytt')),
+        if (_transfers!.summary.total > 0) SharedQueueOverview(controller: _transfers!),
         if (_transfers!.active != null && _busy) SharedTransferTile(job: _transfers!.active!),
-        if (_busy) OutlinedButton.icon(onPressed: _transfers!.pause, icon: const Icon(Icons.pause), label: const Text('Sett på pause')),
         if (_transfers!.message != null) MediaWorkspaceNotice(_transfers!.message!),
-        if (_transfers!.jobs.isNotEmpty && !_busy) OutlinedButton.icon(onPressed: () => _openWorkspace(AppRoutes.mediaTransfers), icon: const Icon(Icons.history), label: const Text('Se overføringer')),
+        if (_transfers!.jobs.isNotEmpty) OutlinedButton.icon(onPressed: () => _openWorkspace(AppRoutes.mediaTransfers), icon: const Icon(Icons.history), label: const Text('Se overføringer')),
       ],
       FilledButton.icon(onPressed: _canUpload ? _startUpload : null, icon: const Icon(Icons.upload), label: const Text('Start opplasting')),
       if (_destination == _Destination.privateCloud) const MediaWorkspaceNotice('Privat skyopplasting kommer i en senere versjon.')
-      else const MediaWorkspaceNotice('Hold appen åpen under opplasting. Overføringer kan fortsettes manuelt fra Overføringer.'),
+      else const MediaWorkspaceNotice('Hele utvalget behandles automatisk. Hold mediearbeidsflaten eller Overføringer åpen; bakgrunnsoverføring er ikke aktivert.'),
     ]);
   }
 

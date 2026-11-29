@@ -31,8 +31,8 @@ String? sharedMediaMime(String name) => const <String, String>{
 
 class SharedTransfer {
   SharedTransfer({required this.id, required this.path, required this.name, required this.bytes,
-    required this.mime, required this.tripId, required this.tripName, this.stageId, required this.wifiOnly});
-  final String id, path, name, mime, tripId, tripName;
+    required this.mime, required this.tripId, required this.tripName, this.stageId, required this.wifiOnly, String? batchId}) : batchId = batchId ?? id;
+  final String id, path, name, mime, tripId, tripName, batchId;
   final String? stageId;
   final int bytes;
   final bool wifiOnly;
@@ -47,18 +47,18 @@ class SharedTransfer {
   Map<String, dynamic> toJson() => {'id': id, 'path': path, 'name': name, 'bytes': bytes, 'mime': mime,
     'tripId': tripId, 'tripName': tripName, 'stageId': stageId, 'wifiOnly': wifiOnly,
     'assetId': assetId, 'digest': digest, 'reserveAttempted': reserveAttempted,
-    'offset': offset, 'state': state, 'notice': notice};
+    'offset': offset, 'state': state, 'notice': notice, 'batchId': batchId};
   factory SharedTransfer.fromJson(Map<String, dynamic> j) {
     final job = SharedTransfer(id: j['id'] as String, path: j['path'] as String, name: j['name'] as String,
       bytes: j['bytes'] as int, mime: j['mime'] as String, tripId: j['tripId'] as String,
-      tripName: j['tripName'] as String, stageId: j['stageId'] as String?, wifiOnly: j['wifiOnly'] as bool);
+      tripName: j['tripName'] as String, stageId: j['stageId'] as String?, wifiOnly: j['wifiOnly'] as bool, batchId: j['batchId'] as String?);
     job.assetId = j['assetId'] as String?;
     job.digest = j['digest'] as String?;
     job.reserveAttempted = j['reserveAttempted'] as bool;
     job.offset = j['offset'] as int;
     job.state = j['state'] as String;
     job.notice = j['notice'] as String?;
-    if (!_uuidPattern.hasMatch(job.id) || (job.assetId != null && !_uuidPattern.hasMatch(job.assetId!)) ||
+    if (!_uuidPattern.hasMatch(job.id) || !_uuidPattern.hasMatch(job.batchId) || (job.assetId != null && !_uuidPattern.hasMatch(job.assetId!)) ||
         job.bytes <= 0 || job.offset < 0 || job.offset > job.bytes || job.tripId.isEmpty ||
         (job.digest != null && !RegExp(r'^[a-f0-9]{64}$').hasMatch(job.digest!)) ||
         (job.reserveAttempted && job.digest == null) ||
@@ -66,10 +66,34 @@ class SharedTransfer {
         !const {'queued', 'paused', 'failed', 'complete', 'cancelled', 'sending', 'verifying', 'preparing'}.contains(job.state)) {
       throw const FormatException('Ugyldig overføringsjournal.');
     }
-    if (!job.terminal && job.state != 'queued') job.state = 'paused';
+    if (const {'sending', 'verifying', 'preparing'}.contains(job.state)) job.state = 'paused';
     return job;
   }
 }
+
+/// Counts only batches in the current queue view, not lifetime upload history.
+class SharedQueueSummary {
+  SharedQueueSummary(Iterable<SharedTransfer> jobs) {
+    for (final job in jobs) {
+      total++;
+      totalBytes += job.bytes;
+      if (job.state != 'cancelled') confirmedBytes += job.offset;
+      switch (job.state) {
+        case 'complete': completed++;
+        case 'cancelled': cancelled++;
+        case 'failed': failed++;
+        case 'paused': paused++;
+        case 'sending' || 'preparing' || 'verifying': running++;
+        default: waiting++;
+      }
+    }
+  }
+  int total = 0, totalBytes = 0, confirmedBytes = 0, completed = 0,
+      cancelled = 0, failed = 0, paused = 0, running = 0, waiting = 0;
+  double get fraction => totalBytes == 0 ? 0.0 : confirmedBytes / totalBytes;
+}
+
+enum _QueueOutcome { completed, skipped, blocked }
 
 /// Foreground-only transfer controller. Journal is app-private, account-bound,
 /// and written before a reserve request or the first chunk. Never deletes originals.
@@ -89,32 +113,94 @@ class SharedMediaTransfers extends ChangeNotifier {
   final List<SharedTransfer> _jobs = [];
   List<SharedTransfer> get jobs => List.unmodifiable(_jobs);
   bool busy = false, loaded = false, _paused = false, _disposed = false;
-  bool _foreground = true;
+  bool _foreground = true, _processingQueue = false, _networkInterrupted = false;
+  String? _networkWaitId;
+  bool _retryNetwork = false;
+  final Set<String> _focusBatches = {};
+  bool get waitingForNetwork => _networkWaitId != null || _networkInterrupted;
+  bool get queueRunning => _processingQueue;
+  bool get canResumeQueue => loaded && !busy && _jobs.any((j) => j.state == 'queued' || j.state == 'paused' || j.state == 'failed');
+  SharedQueueSummary get summary {
+    final ids = {..._focusBatches, ..._jobs.where((j) => !j.terminal).map((j) => j.batchId)};
+    if (ids.isEmpty && _jobs.isNotEmpty) ids.add(_jobs.last.batchId);
+    return SharedQueueSummary(_jobs.where((j) => ids.contains(j.batchId)));
+  }
   String? message;
   int? availableBytes;
   bool quotaKnown = false;
   File? _journal;
   SharedTransfer? active;
 
+  SharedTransfer? _findJob(String? id) {
+    for (final job in _jobs) {
+      if (job.id == id) return job;
+    }
+    return null;
+  }
+
   bool get _current => !_disposed && isCurrent();
   void _emit() { if (_current) notifyListeners(); }
   void _check() {
     if (!_current) throw ApiException('Brukerøkten er endret.', code: 'session_changed');
     if (_paused || !_foreground) throw const _TransferPaused('Overføringen er satt på pause.');
+    if (_networkInterrupted) throw const _NetworkPaused('Venter på nettverk.');
   }
   Future<void> _network(bool wifiOnly) async {
     _check();
     final allowed = await networkAllowed(wifiOnly);
     _check();
-    if (!allowed) throw _TransferPaused(wifiOnly ? 'Venter på Wi-Fi. Fortsett når nettverket er tilgjengelig.' : 'Ingen nettforbindelse.');
+    if (!allowed) throw _NetworkPaused(wifiOnly ? 'Venter på Wi-Fi.' : 'Venter på nettverk.');
   }
   void setForeground(bool foreground) {
     _foreground = foreground;
-    if (!foreground && busy) pause();
+    if (!foreground) pause();
   }
   void pause() {
+    final wasWaiting = waitingForNetwork;
     _paused = true;
+    _networkWaitId = null;
+    _networkInterrupted = false;
+    _retryNetwork = false;
     api.abort();
+    if (wasWaiting && !busy) {
+      message = 'Køen er satt på pause.';
+      _emit();
+    }
+  }
+
+  /// Only a foreground queue interrupted by connectivity is auto-resumed.
+  /// A deliberate pause, logout, route disposal or app background never arms it.
+  void networkChanged({required bool connected, required bool wifi}) {
+    if (!_current || !_foreground || _paused) return;
+    final job = active ?? _findJob(_networkWaitId);
+    if (job == null) return;
+    final allowed = connected && (!job.wifiOnly || wifi);
+    if (!allowed && _processingQueue && busy && active != null) {
+      _retryNetwork = false;
+      _networkInterrupted = true;
+      api.abort();
+    } else if (allowed && waitingForNetwork) {
+      _retryNetwork = true;
+      if (!busy) unawaited(_resumeAfterNetwork());
+    }
+  }
+
+  Future<void> _resumeAfterNetwork() async {
+    if (!_retryNetwork || busy || !_current || !_foreground || _paused) return;
+    _retryNetwork = false;
+    final id = _networkWaitId;
+    if (id == null) return;
+    final job = _findJob(id);
+    if (job == null || job.terminal) {
+      _networkWaitId = null;
+      _emit();
+      return;
+    }
+    bool allowed;
+    try { allowed = await networkAllowed(job.wifiOnly); }
+    catch (_) { return; }
+    if (!allowed || busy || !_current || !_foreground || _paused || _networkWaitId != id) return;
+    await resume(id);
   }
 
   Future<void> _read() async {
@@ -143,8 +229,12 @@ class SharedMediaTransfers extends ChangeNotifier {
     // immediately before logout. No auth token or provider credentials stored.
     final target = _journal!;
     final temp = File('${target.path}.tmp');
-    await temp.writeAsString(jsonEncode({'version': 1, 'owner': owner, 'jobs': _jobs.map((j) => j.toJson()).toList()}), flush: true);
-    await temp.rename(target.path);
+    try {
+      await temp.writeAsString(jsonEncode({'version': 1, 'owner': owner, 'jobs': _jobs.map((j) => j.toJson()).toList()}), flush: true);
+      await temp.rename(target.path);
+    } catch (_) {
+      throw const _JournalFailure();
+    }
   }
   Future<void> load() async {
     if (!_current || busy) return;
@@ -161,11 +251,21 @@ class SharedMediaTransfers extends ChangeNotifier {
     if (!_current || busy) return;
     if (_operationActive) { message = 'En annen overføring avsluttes. Prøv igjen.'; _emit(); return; }
     _operationActive = true;
-    busy = true; _paused = false; message = null;
+    busy = true; _paused = false; _networkInterrupted = false; message = null;
     _emit();
-    try { await _read(); _check(); await body(); }
-    catch (error) { message = _explain(error); }
-    finally { active = null; busy = false; _operationActive = false; _emit(); }
+    try {
+      try { await _read(); } catch (_) { loaded = false; rethrow; }
+      _check();
+      await body();
+    } catch (error) {
+      message = _explain(error);
+      if (error is _JournalFailure) loaded = false;
+    }
+    finally {
+      active = null; _processingQueue = false; _networkInterrupted = false;
+      busy = false; _operationActive = false; _emit();
+      if (_retryNetwork) unawaited(_resumeAfterNetwork());
+    }
   }
 
   Future<void> refreshQuota(bool wifiOnly) => _run(() async {
@@ -192,35 +292,71 @@ class SharedMediaTransfers extends ChangeNotifier {
     await _run(() async {
       if (tripId.trim().isEmpty || files.isEmpty) throw StateError('Velg tur og medier.');
       final batch = <SharedTransfer>[];
+      final batchId = _uuid();
+      final seen = <String>{};
+      var ignored = 0;
       for (final file in files) {
+        if (file.bytes <= 0 || !seen.add(file.path) ||
+            _jobs.any((job) => !job.terminal && job.path == file.path && job.tripId == tripId && job.stageId == stageId)) {
+          ignored++;
+          continue;
+        }
         final mime = sharedMediaMime(file.name);
-        if (mime == null || file.bytes <= 0 || file.name.trim().isEmpty || file.name.length > 255 ||
-            RegExp(r'[\x00-\x1f\x7f]').hasMatch(file.name)) {
-          throw const _TransferPaused('En valgt fil har et format eller navn som ikke støttes av GoVia.');
+        final job = SharedTransfer(id: _uuid(), path: file.path, name: file.name, bytes: file.bytes,
+          mime: mime ?? 'application/octet-stream', tripId: tripId, tripName: tripName,
+          stageId: stageId, wifiOnly: wifiOnly, batchId: batchId);
+        if (!_validFile(job)) {
+          job.state = 'failed';
+          job.notice = 'Filformat eller filnavn støttes ikke av GoVia.';
         }
-        if (_jobs.any((job) => !job.terminal && job.path == file.path && job.tripId == tripId && job.stageId == stageId)) {
-          throw const _TransferPaused('En valgt fil har allerede en ventende overføring. Fortsett den fra Overføringer.');
-        }
-        batch.add(SharedTransfer(id: _uuid(), path: file.path, name: file.name, bytes: file.bytes,
-          mime: mime, tripId: tripId, tripName: tripName, stageId: stageId, wifiOnly: wifiOnly));
+        batch.add(job);
       }
+      if (batch.isEmpty) throw const _TransferPaused('Ingen nye gyldige filer. Se eksisterende overføringer.');
       _jobs.addAll(batch);
       try { await _save(); } catch (_) { _jobs.removeWhere(batch.contains); rethrow; }
       accepted = true;
+      _focusBatches..clear()..add(batchId);
       _emit();
-      for (final job in batch) {
-        if (!await _execute(job)) break;
-      }
-      if (batch.every((job) => job.state == 'complete')) {
-        message = batch.length == 1 ? 'Mediet er delt med turen.' : '${batch.length} medier er delt med turen.';
-      }
+      await _drain(batch.where((job) => job.state == 'queued').toList());
+      final count = batch.where((job) => job.state == 'complete').length;
+      final result = '$count av ${batch.length} nye filer fullført.';
+      final skipped = ignored == 0 ? '' : ' $ignored filer var allerede i kø eller ugyldige.';
+      message = '$result$skipped${message == null ? '' : ' $message'}';
+      _emit();
     });
     return accepted;
   }
 
+  bool _validFile(SharedTransfer job) => sharedMediaMime(job.name) == job.mime &&
+      job.name.trim().isNotEmpty && job.name.length <= 255 && !RegExp(r'[\x00-\x1f\x7f]').hasMatch(job.name);
+
+  Future<void> _drain(List<SharedTransfer> pending) async {
+    _processingQueue = true;
+    _networkWaitId = null;
+    _focusBatches.addAll(pending.map((j) => j.batchId));
+    for (final job in pending) {
+      if (job.terminal) continue;
+      if (!_current || _paused || !_foreground) break;
+      final outcome = await _execute(job);
+      if (outcome == _QueueOutcome.blocked) break;
+    }
+    active = null;
+    _processingQueue = false;
+    _emit();
+  }
+
   Future<void> resume(String id) => _run(() async {
     final job = _jobs.firstWhere((j) => j.id == id);
-    if (!job.terminal) await _execute(job);
+    if (!job.terminal) {
+      _focusBatches.clear();
+      await _drain([job, ..._jobs.where((j) => j.id != id && j.state == 'queued')]);
+    }
+  });
+
+  /// Explicit retry of unfinished jobs; each is attempted at most once per pass.
+  Future<void> resumeQueue() => _run(() async {
+    _focusBatches.clear();
+    await _drain(_jobs.where((j) => !j.terminal).toList());
   });
 
   Future<void> discard(String id) => _run(() async {
@@ -236,6 +372,7 @@ class SharedMediaTransfers extends ChangeNotifier {
       final data = await _call(job.wifiOnly, 'DELETE', _route(job, 'discard'));
       if (data['discarded'] != true) throw ApiException('Serveren har ikke bekreftet opprydding.');
     }
+    if (_networkWaitId == job.id) _networkWaitId = null;
     job.state = 'cancelled'; job.notice = null;
     quotaKnown = false;
     await _save(); _emit();
@@ -276,32 +413,33 @@ class SharedMediaTransfers extends ChangeNotifier {
     _emit();
   }
 
-  Future<bool> _execute(SharedTransfer job) async {
+  Future<_QueueOutcome> _execute(SharedTransfer job) async {
     active = job;
     job.notice = null;
     try {
+      if (!_validFile(job)) throw const _FileIssue('Filformat eller filnavn støttes ikke av GoVia.');
       await _network(job.wifiOnly);
       _check();
       final contract = await api.discover();
       _check();
-      if (!contract.mimeTypes.contains(job.mime)) throw ApiException('Filformatet støttes ikke.');
+      if (!contract.mimeTypes.contains(job.mime)) throw const _FileIssue('Filformatet støttes ikke.');
       if (job.assetId != null) {
         final existing = await _status(job);
-        if (existing['ready'] == true) { await _complete(job); return true; }
+        if (existing['ready'] == true) { await _complete(job); return _QueueOutcome.completed; }
         // All bytes are already on the server; the persisted hash is enough
         // to verify/finalize even if the picker cache has been evicted.
         if (job.offset == job.bytes && job.digest != null) {
           await _finish(job);
-          return true;
+          return _QueueOutcome.completed;
         }
       }
       job.state = 'preparing'; _emit();
       final file = File(job.path);
-      if (await file.length() != job.bytes) throw const _TransferPaused('Kildefilen er endret. Ikke opprett ny reservasjon.');
+      if (await file.length() != job.bytes) throw const _FileIssue('Kildefilen er endret. Ikke opprett ny reservasjon.');
       // Bind the complete original to this request, without buffering the file.
       final digest = await sha256.bind(file.openRead().map((bytes) { _check(); return bytes; })).first;
       _check();
-      if (job.digest != null && job.digest != digest.toString()) throw const _TransferPaused('Kildefilen er endret. Kan ikke fortsette samme overføring.');
+      if (job.digest != null && job.digest != digest.toString()) throw const _FileIssue('Kildefilen er endret. Kan ikke fortsette samme overføring.');
       job.digest = digest.toString();
       await _save();
       if (job.assetId == null) {
@@ -335,7 +473,7 @@ class SharedMediaTransfers extends ChangeNotifier {
         await _save(); // before ANY chunk
       }
       var status = await _status(job);
-      if (status['ready'] == true) { await _complete(job); return true; }
+      if (status['ready'] == true) { await _complete(job); return _QueueOutcome.completed; }
       job.state = 'sending'; _emit();
       final handle = await file.open();
       try {
@@ -346,7 +484,7 @@ class SharedMediaTransfers extends ChangeNotifier {
           final count = min(status['chunkBytes'] as int, job.bytes - before);
           await handle.setPosition(before);
           final bytes = await handle.read(count);
-          if (bytes.length != count) throw const _TransferPaused('Kildefilen ble endret under overføring.');
+          if (bytes.length != count) throw const _FileIssue('Kildefilen ble endret under overføring.');
           try {
             final ack = await _call(job.wifiOnly, 'PUT', _route(job, 'chunk', before), bytes: bytes);
             if (ack['total'] != job.bytes || ack['offset'] != before + count) throw ApiException('Ugyldig blokkbekreftelse.', code: 'transfer_ack_unknown');
@@ -356,7 +494,7 @@ class SharedMediaTransfers extends ChangeNotifier {
             _check();
             await _delay(const Duration(seconds: 2));
             status = await _status(job); // never assume bytes were accepted
-            if (status['ready'] == true) { await _complete(job); return true; }
+            if (status['ready'] == true) { await _complete(job); return _QueueOutcome.completed; }
             if (job.offset < before || job.offset > before + count) throw ApiException('Uventet serverposisjon.');
             if (job.offset == before && ++noProgress >= 3) rethrow;
           }
@@ -365,14 +503,40 @@ class SharedMediaTransfers extends ChangeNotifier {
         }
       } finally { await handle.close(); }
       await _finish(job);
-      return true;
+      return _QueueOutcome.completed;
     } catch (error) {
-      job.state = _paused || !_current || error is _TransferPaused ? 'paused' : 'failed';
-      job.notice = _paused ? 'Overføringen er satt på pause.' : _explain(error);
+      // A transport error may arrive just before the connectivity event.
+      var networkLost = false;
+      if (_current && !_paused && _foreground && (error is SocketException || error is http.ClientException || error is TimeoutException)) {
+        try { networkLost = !await networkAllowed(job.wifiOnly); } catch (_) { /* keep the original error */ }
+      }
+      final stopped = _paused || !_foreground || !_current;
+      final network = !stopped && (_networkInterrupted || networkLost || error is _NetworkPaused);
+      // Only explicitly file-specific errors are safe to bypass. Unknown API,
+      // quota, authorization and storage failures stop the whole queue.
+      final isolated = !stopped && !network && (error is _FileIssue || error is FileSystemException ||
+          (error is ApiException && (error.statusCode == 413 || const {
+            'unsupported_media_type', 'media_mime_mismatch', 'invalid_media_filename', 'invalid_media_size',
+            'transfer_integrity', 'transfer_expired',
+          }.contains(error.code))));
+      job.state = stopped || network || (error is _TransferPaused && (error is! _FileIssue || job.digest != null))
+          ? 'paused' : 'failed';
+      job.notice = stopped ? 'Overføringen er satt på pause.' : network
+          ? (job.wifiOnly ? 'Venter på Wi-Fi.' : 'Venter på nettverk.') : _explain(error);
       message = job.notice;
-      try { await _save(); } catch (_) { message = 'Kunne ikke lagre journalen. Kontroller serverstatus før ny overføring.'; loaded = false; }
-      _emit();
-      return false;
+      if (network) _networkWaitId = job.id;
+      try { await _save(); } catch (_) {
+        message = 'Kunne ikke lagre journalen. Kontroller serverstatus før ny overføring.';
+        loaded = false;
+        _networkWaitId = null;
+        return _QueueOutcome.blocked;
+      } finally { _emit(); }
+      if (error is _JournalFailure) {
+        loaded = false;
+        _networkWaitId = null;
+        return _QueueOutcome.blocked;
+      }
+      return isolated ? _QueueOutcome.skipped : _QueueOutcome.blocked;
     }
   }
 
@@ -401,7 +565,8 @@ class SharedMediaTransfers extends ChangeNotifier {
 
   String _explain(Object error) {
     if (error is _TransferPaused) return error.message;
-    if (error is FileSystemException) return 'Kildefilen eller overføringsjournalen er ikke tilgjengelig.';
+    if (error is _JournalFailure) return 'Kunne ikke lagre overføringsjournalen. Kontroller serverstatus før ny overføring.';
+    if (error is FileSystemException) return 'Kildefilen er ikke tilgjengelig.';
     if (error is ApiException) {
       if (error.code == 'media_quota_exceeded') return 'Ikke nok ledig GoVia-lagring.';
       if (error.statusCode == 401 || error.statusCode == 403) return 'Innlogging eller tilgang til turen må kontrolleres.';
@@ -420,4 +585,16 @@ class SharedMediaTransfers extends ChangeNotifier {
 class _TransferPaused implements Exception {
   const _TransferPaused(this.message);
   final String message;
+}
+
+class _NetworkPaused extends _TransferPaused {
+  const _NetworkPaused(super.message);
+}
+
+class _FileIssue extends _TransferPaused {
+  const _FileIssue(super.message);
+}
+
+class _JournalFailure implements Exception {
+  const _JournalFailure();
 }

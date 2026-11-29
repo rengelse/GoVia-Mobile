@@ -8,6 +8,8 @@ import '../core/config/app_config.dart';
 import '../core/network/api_client.dart';
 import '../core/network/media_backend_contract.dart';
 import '../core/storage/local_store.dart';
+import '../core/storage/trip_storage_scope.dart';
+import '../features/trips/trip_access.dart';
 import '../domain/models.dart';
 import '../features/auth/auth_service.dart';
 import '../features/notifications/data/notification_repository.dart';
@@ -35,36 +37,51 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<MediaBackendContract> discoverMediaBackend() =>
       MediaBackendContract.discover(api, () => auth.user?.id);
-  // Read-only workspace selectors. Do not merge unscoped local trip snapshots
-  // or change activeTrip/navigation state. Authorization for uploads remains server-side.
+  int _tripRevision = 0;
+  int _tripSessionGeneration = 0;
+  int get tripSessionGeneration => _tripSessionGeneration;
+  final Set<String> _deletingTrips = {};
+
+  String? get _tripOwner => auth.user?.id ?? (AppConfig.devSeed && !auth.configured ? 'dev-local' : null);
+  bool _tripSessionCurrent(String owner, int generation) =>
+      !_isDisposed && _tripOwner == owner && _tripSessionGeneration == generation;
+  String _tripKey(String key, String owner) => tripStorageKey(owner, key);
+  bool canDeleteTrip(Trip trip) => canDeleteOwnedTrip(trip, _tripOwner) && !_deletingTrips.contains(trip.id);
+  bool _tripDeleted(String owner, String id) => (store.readJson(_tripKey('deleted_trip_ids', owner)) ?? const <String, dynamic>{}).containsKey(id);
+
+  List<Map<String, dynamic>> _verifiedTripRows(Map<String, dynamic> response) {
+    final raw = _unwrapScalar(response);
+    final rows = raw is Map ? raw['items'] : raw;
+    if (response['ok'] == false || rows is! List || rows.any((row) => row is! Map)) {
+      throw StateError('Ugyldig svar fra turregisteret.');
+    }
+    return rows.map((row) => Map<String, dynamic>.from(row as Map)).toList(growable: false);
+  }
+
+  Future<List<Map<String, dynamic>>> _loadPersonalTripRows(String owner, bool Function() current) async {
+    final results = await Future.wait([
+      api.domainForSession('trip', 'listForUser', const [], current),
+      api.domainForSession('membership', 'listForUser', [owner, {'status': 'active', 'includeTrip': true}], current),
+    ]);
+    return personalTripRows(owner, _verifiedTripRows(results[0]), _verifiedTripRows(results[1]))
+        .where((row) => !_tripDeleted(owner, tripRowId(row))).toList(growable: false);
+  }
+
+  // Media selectors share the same membership policy, without local drafts.
   Future<List<Trip>> loadMediaWorkspaceTrips(String userId) async {
-    if (_isDisposed || !auth.signedIn || auth.user?.id != userId) {
-      throw StateError('Økten er endret.');
-    }
-    final result = await api.domain('trip', 'listForUser', const []);
-    if (_isDisposed || !auth.signedIn || auth.user?.id != userId) {
-      throw StateError('Økten er endret.');
-    }
-    final byId = <String, Trip>{};
-    for (final row in _unwrapList(result)) {
-      final id = (row['id'] ?? row['trip_id'] ?? '').toString().trim();
-      if (id.isNotEmpty) {
-        byId[id] = _tripFromLooseJson({...row, 'id': id}, includeLocalCompletion: false);
-      }
-    }
-    return List<Trip>.unmodifiable(byId.values);
+    final generation = _tripSessionGeneration;
+    bool current() => auth.signedIn && _tripSessionCurrent(userId, generation);
+    final rows = await _loadPersonalTripRows(userId, current);
+    return List<Trip>.unmodifiable(rows.map(_tripFromLooseJson));
   }
 
   Future<List<Stage>> loadMediaWorkspaceStages(String userId, String tripId) async {
-    if (_isDisposed || !auth.signedIn || auth.user?.id != userId || tripId.isEmpty) {
-      throw StateError('Økten eller turen er endret.');
-    }
-    final result = await api.domain('stage', 'listForTrip', [tripId]);
-    if (_isDisposed || !auth.signedIn || auth.user?.id != userId) {
-      throw StateError('Økten er endret.');
-    }
+    final generation = _tripSessionGeneration;
+    bool current() => auth.signedIn && _tripSessionCurrent(userId, generation);
+    if (tripId.isEmpty) throw StateError('Turen mangler.');
+    final result = await api.domainForSession('stage', 'listForTrip', [tripId], current);
     final byId = <String, Stage>{};
-    for (final row in _unwrapList(result)) {
+    for (final row in _verifiedTripRows(result)) {
       final id = (row['id'] ?? row['stage_id'] ?? '').toString().trim();
       if (id.isNotEmpty) {
         byId[id] = _stageFromLooseJson({...row, 'id': id});
@@ -137,17 +154,24 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   void _scheduleAndroidAutoSync() {
     if (loading || _carSyncQueued) return;
     _carSyncQueued = true;
+    final generation = _tripSessionGeneration;
     scheduleMicrotask(() async {
       try {
         await _syncAndroidAutoState();
       } finally {
         _carSyncQueued = false;
+        if (!_isDisposed && generation != _tripSessionGeneration) {
+          _scheduleAndroidAutoSync();
+        }
       }
     });
   }
 
   Future<int> _importAndroidAutoRecordings() async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return 0;
+    final owner = _tripOwner;
+    if (owner == null) return 0;
+    final generation = _tripSessionGeneration;
     try {
       final raw = await _carChannel.invokeMethod<String>('drainRecordedRides');
       if (raw == null || raw.isEmpty) return 0;
@@ -190,15 +214,17 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
           start: stage.start,
           end: stage.end,
           status: TripStatus.completed,
+          ownerId: owner, localOnly: true,
+          participants: [Participant(id: owner, name: 'Du', role: 'owner')],
           stages: [stage],
         ));
       }
       if (imported.isEmpty) return 0;
       for (final trip in imported) {
+        await _persistLocalTripSnapshot(trip, owner);
+        if (!_tripSessionCurrent(owner, generation)) continue;
+        _tripRevision++;
         trips = [trip, ...trips.where((existing) => existing.id != trip.id)];
-        final snapshots = store.readJson('completed_trip_snapshots') ?? <String, dynamic>{};
-        snapshots[trip.id] = _tripToSnapshot(trip);
-        await store.writeJson('completed_trip_snapshots', snapshots);
         await addNotification(GoViaNotification(
           id: 'recording-imported-${trip.id}',
           type: GoViaNotificationType.trip,
@@ -293,7 +319,10 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _syncAndroidAutoState() async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android || loading) return;
     try {
+      final generation = _tripSessionGeneration;
+      final owner = _tripOwner;
       final accessToken = await auth.accessToken();
+      if (_isDisposed || generation != _tripSessionGeneration || owner != _tripOwner) return;
       final payload = <String, dynamic>{
         'version': 3,
         'apiBaseUrl': AppConfig.apiBaseUrl,
@@ -371,9 +400,11 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     if (!const {'auto', 'nb', 'en'}.contains(navigationLanguage)) navigationLanguage = 'auto';
     notifyListeners();
     try {
-      trips = _mergeLocalTripSnapshots(trips);
-      final storedActiveId = store.readString('active_trip_id');
-      activeTrip = trips.where((trip) => trip.id == storedActiveId && _canBeActiveTrip(trip)).firstOrNull;
+      final owner = _tripOwner;
+      if (owner != null) {
+        await _migrateOwnedLocalTrips(owner);
+        if (_tripOwner == owner) _restoreScopedTrips(owner);
+      }
       if (AppConfig.devSeed) _loadDevSeed();
       if (auth.signedIn) await refreshCloud();
       await _importAndroidAutoRecordings();
@@ -394,6 +425,24 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     if (uid == _platformNoticeUserId) return;
     _platformNoticeGeneration++;
     _platformNoticeUserId = uid;
+    _tripSessionGeneration++;
+    _tripRevision++;
+    _deletingTrips.clear();
+    trips = const [];
+    activeTrip = null;
+    chatConversationId = null;
+    messages = const [];
+    chatLoading = false;
+    weather = const [];
+    weatherTripId = null;
+    weatherLoading = false;
+    weatherMessage = null;
+    offline = false;
+    error = null;
+    if (uid != null) {
+      _restoreScopedTrips(uid);
+    }
+    _scheduleAndroidAutoSync();
     if (profile?.id != uid) {
       profile = null;
       profileLoading = false;
@@ -636,57 +685,116 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> refreshCloud() async {
-    if (!auth.signedIn) return;
-    final owner = auth.user?.id;
-    bool current() => !_isDisposed && auth.user?.id == owner;
+    final owner = _tripOwner;
+    if (!auth.signedIn || owner == null || _deletingTrips.isNotEmpty) return;
+    final generation = _tripSessionGeneration;
+    final revision = ++_tripRevision;
+    bool current() => _tripSessionCurrent(owner, generation) && revision == _tripRevision;
     try {
-      await _flushPendingTripStatusUpdates();
+      await _flushPendingTripStatusUpdates(owner, current);
       if (!current()) return;
       try { await refreshProfile(notify: false); } catch (_) {}
       if (!current()) return;
-      final result = await api.domain('trip', 'listForUser', const []);
+      final rows = await _loadPersonalTripRows(owner, current);
       if (!current()) return;
-      final raw = _unwrapList(result);
-      final cloudTrips = await Future.wait(raw.map((row) async {
-        final base = _tripFromLooseJson(row);
-        if (!current()) return base;
+      final authorizedIds = rows.map(tripRowId).toSet();
+      final cacheKey = _tripKey('cloud_trip_snapshots', owner);
+      final prior = store.readJson(cacheKey) ?? <String, dynamic>{};
+      prior.removeWhere((id, _) => !authorizedIds.contains(id));
+      trips = trips.where((trip) => trip.localOnly || authorizedIds.contains(trip.id)).toList(growable: false);
+      if (activeTrip != null && !trips.any((trip) => trip.id == activeTrip!.id)) {
+        activeTrip = null;
+        chatConversationId = null;
+        messages = const [];
+      }
+      await store.writeJson(cacheKey, prior);
+      if (!current()) return;
+      final profiles = <String, Future<Map<String, dynamic>?>>{};
+      Future<Map<String, dynamic>?> loadProfile(String uid) => profiles.putIfAbsent(uid, () async {
         try {
-          final stageResult = await api.domain('stage', 'listForTrip', [base.id]);
-          final stages = _unwrapList(stageResult).map(_stageFromLooseJson).toList(growable: false)
-            ..sort((a, b) => a.day != b.day ? a.day.compareTo(b.day) : a.order.compareTo(b.order));
-          return _copyTrip(base, stages: stages);
+          final result = await api.domainForSession('profile', 'getById', [uid], current);
+          final raw = _unwrapScalar(result);
+          if (raw is Map && raw['id'] == uid) return Map<String, dynamic>.from(raw);
         } catch (_) {
-          return base;
+          // A private or unavailable profile does not remove a participant.
         }
-      }));
+        return null;
+      });
+      final cloudTrips = <Trip>[];
+      for (final row in rows) {
+        if (!current()) return;
+        final base = _tripFromLooseJson(row);
+        final memberResult = await api.domainForSession('membership', 'listForTrip', [base.id, {'status': 'active'}], current);
+        final roles = activeTripRoles(base.id, base.ownerId, _verifiedTripRows(memberResult));
+        // Membership may have changed between the two reads.
+        if (!roles.containsKey(owner)) {
+          // Revocation confirmed by the detailed membership query.
+          trips = trips.where((trip) => trip.id != base.id).toList(growable: false);
+          if (activeTrip?.id == base.id) {
+            activeTrip = null;
+            chatConversationId = null;
+            messages = const [];
+          }
+          final cached = store.readJson(cacheKey) ?? <String, dynamic>{};
+          if (cached.remove(base.id) != null) await store.writeJson(cacheKey, cached);
+          continue;
+        }
+        final participants = await Future.wait(roles.entries.map((entry) async {
+          final data = await loadProfile(entry.key);
+          final name = (data?['display_name'] ?? data?['displayName'] ?? '').toString().trim();
+          return Participant(id: entry.key, name: name.isNotEmpty ? name : (entry.key == owner ? 'Du' : 'GoVia-bruker'), role: entry.value,
+              avatarUrl: (data?['avatar_data'] ?? data?['avatar_url'] ?? data?['avatarUrl'])?.toString());
+        }));
+        if (!current()) return;
+        final stageResult = await api.domainForSession('stage', 'listForTrip', [base.id], current);
+        final stages = _verifiedTripRows(stageResult).map(_stageFromLooseJson).toList(growable: false)
+          ..sort((a, b) => a.day != b.day ? a.day.compareTo(b.day) : a.order.compareTo(b.order));
+        final pending = store.readJson(_tripKey('pending_trip_status_updates', owner))?[base.id];
+        final hydrated = _copyTrip(base, stages: stages, participants: participants);
+        if (base.ownerId == owner && pending is Map) {
+          final requested = pending['status'];
+          cloudTrips.add(_copyTrip(hydrated,
+            status: requested == 'Fullført' ? TripStatus.completed : requested == 'Aktiv' ? TripStatus.active : base.status,
+            endDate: _parseDate(pending['completedAt'])));
+        } else {
+          cloudTrips.add(hydrated);
+        }
+      }
       if (!current()) return;
-      trips = _mergeLocalTripSnapshots(_mergeCompletedSnapshots(cloudTrips));
-      final storedActiveId = store.readString('active_trip_id');
+      // A successful authoritative read replaces the cloud cache, including
+      // omissions. Local drafts are separate and never override server rows.
+      final cache = {for (final trip in cloudTrips) trip.id: _tripToSnapshot(trip)};
+      await store.writeJson(cacheKey, cache);
+      if (!current()) return;
+      trips = _mergeLocalTripSnapshots(cloudTrips, owner);
+      final storedActiveId = store.readString(_tripKey('active_trip_id', owner));
+      final previousId = activeTrip?.id;
       activeTrip = trips.where((trip) => trip.id == storedActiveId && _canBeActiveTrip(trip)).firstOrNull
           ?? trips.where((trip) => trip.status == TripStatus.active).firstOrNull
           ?? trips.where((trip) => trip.status == TripStatus.planned).firstOrNull;
+      if (previousId != activeTrip?.id) {
+        chatConversationId = null;
+        messages = const [];
+      }
       offline = false;
       error = null;
+      notifyListeners();
+      _scheduleAndroidAutoSync();
       await refreshCloudNotifications();
       if (!current()) return;
       final weatherTrip = activeTrip;
       if (weatherTrip != null) unawaited(refreshTripWeather(weatherTrip));
-      try {
-        await refreshChat();
-      } catch (_) {
-        // Chat is independent of trip hydration.
-      }
+      try { await refreshChat(); } catch (_) {}
     } catch (_) {
       if (!current()) return;
       offline = true;
-      trips = _mergeLocalTripSnapshots(_mergeCompletedSnapshots(trips));
+      trips = _mergeLocalTripSnapshots(trips, owner);
       error = 'Cloud-sync utilgjengelig. Viser lokal data der den finnes.';
     }
     if (!current()) return;
     notifyListeners();
     _scheduleAndroidAutoSync();
   }
-
 
   Future<Trip> redeemDesktopHandoff(String rawCode) async {
     if (!auth.signedIn) {
@@ -705,7 +813,10 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       throw StateError('QR-koden er ikke en gyldig GoVia-turkode.');
     }
 
-    final response = await api.domain('mobileHandoff', 'redeem', [token]);
+    final owner = _tripOwner!;
+    final generation = _tripSessionGeneration;
+    bool current() => _tripSessionCurrent(owner, generation);
+    final response = await api.domainForSession('mobileHandoff', 'redeem', [token], current);
     final payload = _unwrapScalar(response);
     if (payload is! Map) {
       throw StateError('GoVia returnerte ikke et gyldig handoff-svar.');
@@ -735,12 +846,18 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     }
     final stages = stageRows.map(_stageFromLooseJson).toList(growable: false)
       ..sort((a, b) => a.day != b.day ? a.day.compareTo(b.day) : a.order.compareTo(b.order));
-    final imported = _copyTrip(base, stages: stages);
+    // Redeeming a handoff is not an independent source of membership rights.
+    await refreshCloud();
+    if (!current()) throw StateError('Økten er endret.');
+    final verified = trips.where((trip) => trip.id == base.id && !trip.localOnly).firstOrNull;
+    if (verified == null || offline) throw StateError('Kunne ikke bekrefte turtilgang. Synkroniser Mine turer.');
+    final imported = verified.stages.isEmpty ? _copyTrip(verified, stages: stages) : verified;
     trips = [imported, ...trips.where((trip) => trip.id != imported.id)];
     activeTrip = imported;
     chatConversationId = null;
     messages = const [];
-    await store.writeString('active_trip_id', imported.id);
+    await store.writeString(_tripKey('active_trip_id', owner), imported.id);
+    if (!current()) throw StateError('Økten er endret.');
     offline = false;
     error = null;
     notifyListeners();
@@ -760,12 +877,13 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> refreshProfile({bool notify = true}) async {
     final user = auth.user;
     if (user == null) return;
-    bool current() => !_isDisposed && auth.user?.id == user.id;
+    final generation = _tripSessionGeneration;
+    bool current() => _tripSessionCurrent(user.id, generation);
     final cacheKey = 'profile_cache_${user.id}';
     profileLoading = true;
     if (notify) notifyListeners();
     try {
-      final result = await api.domain('profile', 'getById', [user.id]);
+      final result = await api.domainForSession('profile', 'getById', [user.id], current);
       if (!current()) return;
       final raw = _unwrapScalar(result);
       if (raw is Map && raw['id'] == user.id) {
@@ -1118,6 +1236,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
 
+    final generation = _tripSessionGeneration;
+    bool current() => !_isDisposed && generation == _tripSessionGeneration && weatherTripId == trip.id;
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
     final tripStart = DateTime(trip.startDate.year, trip.startDate.month, trip.startDate.day);
@@ -1156,6 +1276,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         'days': TripWeatherParser.daysToRequest(targetDate, now),
         'points': points,
       });
+      if (!current()) return;
       final parsed = TripWeatherParser.parseForDate(response, targetDate);
       if (parsed == null) {
         weather = const [];
@@ -1168,16 +1289,20 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         await _createMaterialWeatherAlerts(trip, parsed);
       }
     } on ApiException catch (e) {
+      if (!current()) return;
       weather = const [];
       weatherMessage = e.code == 'capability_required'
           ? 'Vær langs ruten krever at Vær-tjenesten er aktiv for kontoen.'
           : 'Kunne ikke hente vær akkurat nå: ${e.message}';
     } catch (_) {
+      if (!current()) return;
       weather = const [];
       weatherMessage = 'Kunne ikke hente vær akkurat nå.';
     } finally {
-      weatherLoading = false;
-      notifyListeners();
+      if (current()) {
+        weatherLoading = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -1228,15 +1353,21 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> selectTrip(Trip trip) async {
-    activeTrip = trip;
+    final owner = _tripOwner;
+    if (owner == null) return;
+    final generation = _tripSessionGeneration;
+    final latest = trips.where((item) => item.id == trip.id).firstOrNull;
+    if (latest == null || _deletingTrips.contains(latest.id)) return;
+    activeTrip = latest;
     chatConversationId = null;
     messages = const [];
-    await store.writeString('active_trip_id', trip.id);
+    await store.writeString(_tripKey('active_trip_id', owner), trip.id);
+    if (!_tripSessionCurrent(owner, generation)) return;
     notifyListeners();
     _scheduleAndroidAutoSync();
     if (auth.signedIn) {
       try { await refreshChat(); } catch (_) {}
-      unawaited(refreshTripWeather(trip));
+      unawaited(refreshTripWeather(latest));
     }
   }
 
@@ -1253,7 +1384,11 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         }
       }
     }
-    if (trip == null) return;
+    final owner = _tripOwner;
+    if (trip == null || owner == null || _deletingTrips.contains(trip.id)) return;
+    final generation = _tripSessionGeneration;
+    bool currentSession() => _tripSessionCurrent(owner, generation);
+    _tripRevision++;
 
     final updatedStages = [
       for (final item in trip.stages)
@@ -1267,19 +1402,21 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     final active = _copyTrip(trip, status: TripStatus.active, stages: updatedStages);
     trips = [active, ...trips.where((item) => item.id != active.id)];
     activeTrip = active;
-    await store.writeString('active_trip_id', active.id);
-    await store.writeString('active_stage_id_${active.id}', stage.id);
-    await _persistLocalTripSnapshot(active);
+    await store.writeString(_tripKey('active_trip_id', owner), active.id);
+    await store.writeString(_tripKey('active_stage_id_${active.id}', owner), stage.id);
+    await _persistLocalTripSnapshot(active, owner);
+    if (!currentSession()) return;
 
-    if (auth.signedIn && active.ownerId.isNotEmpty && active.ownerId == auth.user?.id) {
-      final pending = store.readJson('pending_trip_status_updates') ?? <String, dynamic>{};
+    if (!active.localOnly && active.ownerId == owner) {
+      final pending = store.readJson(_tripKey('pending_trip_status_updates', owner)) ?? <String, dynamic>{};
       pending[active.id] = {
         'status': 'Aktiv',
         'startedAt': DateTime.now().toIso8601String(),
       };
-      await store.writeJson('pending_trip_status_updates', pending);
-      try { await _flushPendingTripStatusUpdates(); } catch (_) {}
+      await store.writeJson(_tripKey('pending_trip_status_updates', owner), pending);
+      try { await _flushPendingTripStatusUpdates(owner, currentSession); } catch (_) {}
     }
+    if (!currentSession()) return;
     notifyListeners();
     _scheduleAndroidAutoSync();
   }
@@ -1307,7 +1444,10 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         break;
       }
     }
-    if (owner == null) return;
+    final account = _tripOwner;
+    if (owner == null || account == null || _deletingTrips.contains(owner.id)) return;
+    final generation = _tripSessionGeneration;
+    _tripRevision++;
     final updated = _copyTrip(
       owner,
       stages: [
@@ -1317,7 +1457,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     );
     trips = [updated, ...trips.where((trip) => trip.id != updated.id)];
     if (activeTrip?.id == updated.id) activeTrip = updated;
-    await _persistLocalTripSnapshot(updated);
+    await _persistLocalTripSnapshot(updated, account);
+    if (!_tripSessionCurrent(account, generation)) return;
     await addNotification(GoViaNotification(
       id: 'route-updated-$stageId-${route.id}',
       type: GoViaNotificationType.navigation,
@@ -1330,7 +1471,10 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     _scheduleAndroidAutoSync();
   }
 
-  String? activeStageIdForTrip(String tripId) => store.readString('active_stage_id_$tripId');
+  String? activeStageIdForTrip(String tripId) {
+    final owner = _tripOwner;
+    return owner == null ? null : store.readString(_tripKey('active_stage_id_$tripId', owner));
+  }
 
   static const _legacyPhoneNavigationRuntimeKey = 'phone_navigation_runtime_v2';
 
@@ -1353,57 +1497,81 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> deleteOwnTrip(Trip trip) async {
     final user = auth.user;
-    if (user == null) {
-      throw StateError('Du må være innlogget for å slette en tur.');
-    }
-    if (trip.ownerId.isNotEmpty && trip.ownerId != user.id) {
+    if (user == null) throw StateError('Du må være innlogget for å slette en tur.');
+    final owner = user.id;
+    final generation = _tripSessionGeneration;
+    bool current() => _tripSessionCurrent(owner, generation);
+    final latest = trips.where((item) => item.id == trip.id).firstOrNull;
+    if (latest == null || !canDeleteTrip(latest)) {
       throw StateError('Bare tureier kan slette denne turen.');
     }
-    if (trip.ownerId.isNotEmpty) {
-      await api.domain('trip', 'delete', [
-        {'id': trip.id, 'ownerId': user.id},
-      ]);
-    }
-
-    trips = trips.where((item) => item.id != trip.id).toList(growable: false);
-    if (activeTrip?.id == trip.id) {
-      activeTrip = null;
-      chatConversationId = null;
-      messages = const [];
-      await store.remove('active_trip_id');
-      await store.remove('active_stage_id_${trip.id}');
-    }
-
-    final completedIds = store.readJson('completed_trip_ids') ?? <String, dynamic>{};
-    if (completedIds.remove(trip.id) != null) {
-      await store.writeJson('completed_trip_ids', completedIds);
-    }
-    final snapshots = store.readJson('completed_trip_snapshots') ?? <String, dynamic>{};
-    if (snapshots.remove(trip.id) != null) {
-      await store.writeJson('completed_trip_snapshots', snapshots);
-    }
-    final pending = store.readJson('pending_trip_status_updates') ?? <String, dynamic>{};
-    if (pending.remove(trip.id) != null) {
-      await store.writeJson('pending_trip_status_updates', pending);
-    }
-    await _removeLocalTripSnapshot(trip.id);
+    _deletingTrips.add(latest.id);
+    _tripRevision++;
     notifyListeners();
-    _scheduleAndroidAutoSync();
+    try {
+      if (!latest.localOnly) {
+        final result = await api.domainForSession('trip', 'delete', [
+          {'id': latest.id, 'ownerId': user.id},
+        ], current);
+        if (_unwrapScalar(result) != true) throw StateError('Serveren bekreftet ikke slettingen.');
+      }
+      // Durable, account-scoped tombstone blocks stale snapshots and delayed
+      // reads even if the app is restarted immediately after confirmation.
+      final tombstoneKey = _tripKey('deleted_trip_ids', owner);
+      final deleted = store.readJson(tombstoneKey) ?? <String, dynamic>{};
+      deleted[latest.id] = true;
+      await store.writeJson(tombstoneKey, deleted);
+      // Purge only this account's cache. Never remove other accounts' data.
+      for (final name in ['local_trip_snapshots', 'cloud_trip_snapshots', 'pending_trip_status_updates']) {
+        final key = _tripKey(name, owner);
+        final snapshots = store.readJson(key) ?? <String, dynamic>{};
+        if (snapshots.remove(latest.id) != null) await store.writeJson(key, snapshots);
+      }
+      final selection = _tripKey('active_trip_id', owner);
+      if (store.readString(selection) == latest.id) await store.remove(selection);
+      await store.remove(_tripKey('active_stage_id_${latest.id}', owner));
+      if (!current()) return;
+      trips = trips.where((item) => item.id != latest.id).toList(growable: false);
+      if (activeTrip?.id == latest.id) {
+        activeTrip = null;
+        chatConversationId = null;
+        messages = const [];
+      }
+    } finally {
+      if (current()) {
+        _deletingTrips.remove(latest.id);
+        _tripRevision++;
+        notifyListeners();
+        _scheduleAndroidAutoSync();
+      }
+    }
   }
 
   Future<void> addLocalTrip(Trip trip) async {
-    trips = [trip, ...trips.where((t) => t.id != trip.id)];
-    activeTrip = trip;
-    await _persistLocalTripSnapshot(trip);
-    await store.writeString('active_trip_id', trip.id);
+    final owner = _tripOwner;
+    if (owner == null) throw StateError('Innlogging kreves for å lagre turen.');
+    final generation = _tripSessionGeneration;
+    final local = _copyTrip(trip, ownerId: owner, localOnly: true,
+        participants: [Participant(id: owner, name: (profile?.displayName.trim().isNotEmpty ?? false) ? profile!.displayName : 'Du', role: 'owner')]);
+    _tripRevision++;
+    await _persistLocalTripSnapshot(local, owner);
+    if (!_tripSessionCurrent(owner, generation)) return;
+    trips = [local, ...trips.where((t) => t.id != local.id)];
+    activeTrip = local;
+    await store.writeString(_tripKey('active_trip_id', owner), local.id);
+    if (!_tripSessionCurrent(owner, generation)) return;
     notifyListeners();
     _scheduleAndroidAutoSync();
-    if (auth.signedIn) unawaited(refreshTripWeather(trip));
+    unawaited(refreshTripWeather(local));
   }
 
   Future<bool> completeNavigationStage(Stage stage) async {
     final trip = activeTrip;
-    if (trip == null) return false;
+    final owner = _tripOwner;
+    if (trip == null || owner == null || _deletingTrips.contains(trip.id)) return false;
+    final generation = _tripSessionGeneration;
+    bool currentSession() => _tripSessionCurrent(owner, generation);
+    _tripRevision++;
     final updatedStages = [
       for (final item in trip.stages)
         if (item.id == stage.id) item.copyWith(status: StageStatus.completed) else item,
@@ -1414,8 +1582,9 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       final updated = _copyTrip(trip, status: TripStatus.active, stages: updatedStages);
       trips = [updated, ...trips.where((item) => item.id != trip.id)];
       activeTrip = updated;
-      await store.remove('active_stage_id_${trip.id}');
-      await _persistLocalTripSnapshot(updated);
+      await store.remove(_tripKey('active_stage_id_${trip.id}', owner));
+      await _persistLocalTripSnapshot(updated, owner);
+      if (!currentSession()) return false;
       await addNotification(GoViaNotification(
         id: 'stage-completed-${trip.id}-${stage.id}',
         type: GoViaNotificationType.trip,
@@ -1433,21 +1602,17 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     final completed = _copyTrip(trip, status: TripStatus.completed, endDate: completedAt, stages: updatedStages);
     trips = [completed, ...trips.where((item) => item.id != trip.id)];
     activeTrip = null;
-    await _persistLocalTripSnapshot(completed);
-    await store.remove('active_trip_id');
-    await store.remove('active_stage_id_${trip.id}');
-    final completedIds = store.readJson('completed_trip_ids') ?? <String, dynamic>{};
-    completedIds[trip.id] = completedAt.toIso8601String();
-    await store.writeJson('completed_trip_ids', completedIds);
-    final snapshots = store.readJson('completed_trip_snapshots') ?? <String, dynamic>{};
-    snapshots[trip.id] = _tripToSnapshot(completed);
-    await store.writeJson('completed_trip_snapshots', snapshots);
-    if (auth.signedIn) {
-      final pending = store.readJson('pending_trip_status_updates') ?? <String, dynamic>{};
+    await _persistLocalTripSnapshot(completed, owner);
+    await store.remove(_tripKey('active_trip_id', owner));
+    await store.remove(_tripKey('active_stage_id_${trip.id}', owner));
+    if (!currentSession()) return false;
+    if (!completed.localOnly && completed.ownerId == owner) {
+      final pending = store.readJson(_tripKey('pending_trip_status_updates', owner)) ?? <String, dynamic>{};
       pending[trip.id] = {'status': 'Fullført', 'completedAt': completedAt.toIso8601String()};
-      await store.writeJson('pending_trip_status_updates', pending);
-      try { await _flushPendingTripStatusUpdates(); } catch (_) {}
+      await store.writeJson(_tripKey('pending_trip_status_updates', owner), pending);
+      try { await _flushPendingTripStatusUpdates(owner, currentSession); } catch (_) {}
     }
+    if (!currentSession()) return false;
     await addNotification(GoViaNotification(
       id: 'trip-completed-${trip.id}',
       type: GoViaNotificationType.trip,
@@ -1502,30 +1667,33 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> refreshChat() async {
     final trip = activeTrip;
     final user = auth.user;
-    if (trip == null || user == null) {
+    if (trip == null || user == null || trip.localOnly) {
       chatConversationId = null;
       messages = const [];
       notifyListeners();
       return;
     }
+    final generation = _tripSessionGeneration;
+    bool current() => _tripSessionCurrent(user.id, generation) && activeTrip?.id == trip.id;
     chatLoading = true;
     notifyListeners();
     try {
       var conversationId = chatConversationId;
       if (conversationId == null || conversationId.isEmpty) {
-        final ensured = await api.domain('chat', 'ensureTrip', [trip.id]);
+        final ensured = await api.domainForSession('chat', 'ensureTrip', [trip.id], current);
         conversationId = _unwrapScalar(ensured)?.toString();
         if (conversationId == null || conversationId.isEmpty) throw StateError('Kunne ikke åpne tur-chat.');
         chatConversationId = conversationId;
       }
       final results = await Future.wait([
-        api.domain('chat', 'listMessages', [
+        api.domainForSession('chat', 'listMessages', [
           {'conversationId': conversationId, 'tripId': trip.id, 'pageSize': 500}
-        ]),
-        api.domain('chat', 'listReactions', [
+        ], current),
+        api.domainForSession('chat', 'listReactions', [
           {'conversationId': conversationId, 'tripId': trip.id}
-        ]),
+        ], current),
       ]);
+      if (!current()) return;
       final rawMessages = _unwrapList(results[0]);
       final reactions = _unwrapList(results[1]);
       final reactionMap = <String, List<Map<String, dynamic>>>{};
@@ -1558,8 +1726,10 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         );
       }).toList(growable: false);
     } finally {
-      chatLoading = false;
-      notifyListeners();
+      if (current()) {
+        chatLoading = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -1832,28 +2002,22 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         'allow_route_ratings': value.allowRouteRatings,
       };
 
-  Trip _tripFromLooseJson(Map<String, dynamic> json, {bool includeLocalCompletion = true}) {
-    final id = (json['id'] ?? json['trip_id'] ?? DateTime.now().microsecondsSinceEpoch).toString();
+  Trip _tripFromLooseJson(Map<String, dynamic> json) {
+    final id = tripRowId(json);
+    if (id.isEmpty) throw StateError('Tur mangler ID.');
     final name = (json['name'] ?? json['title'] ?? 'Tur').toString();
     final start = (json['startLabel'] ?? json['start_label'] ?? json['start'] ?? 'Start').toString();
     final end = (json['destinationLabel'] ?? json['destination_label'] ?? json['destination'] ?? json['end_label'] ?? json['end'] ?? 'Mål').toString();
     final rawStatus = (json['status'] ?? '').toString().trim().toLowerCase();
-    final locallyCompleted = includeLocalCompletion && (store.readJson('completed_trip_ids') ?? const <String, dynamic>{}).containsKey(id);
-    final status = locallyCompleted
-        ? TripStatus.completed
-        : switch (rawStatus) {
+    final status = switch (rawStatus) {
             'active' || 'aktiv' => TripStatus.active,
             'completed' || 'complete' || 'fullført' || 'fullfort' => TripStatus.completed,
             'archived' || 'arkivert' => TripStatus.archived,
             _ => TripStatus.planned,
           };
     final startDate = _parseDate(json['startDate'] ?? json['start_date'] ?? json['createdAt'] ?? json['created_at']) ?? DateTime.now();
-    var endDate = _parseDate(json['endDate'] ?? json['end_date'] ?? json['updatedAt'] ?? json['updated_at']) ?? startDate;
-    if (locallyCompleted) {
-      final completedAt = (store.readJson('completed_trip_ids') ?? const <String, dynamic>{})[id];
-      endDate = _parseDate(completedAt) ?? endDate;
-    }
-    return Trip(id: id, name: name, startDate: startDate, endDate: endDate, start: start, end: end, status: status, ownerId: (json['ownerId'] ?? json['owner_id'] ?? '').toString());
+    final endDate = _parseDate(json['endDate'] ?? json['end_date'] ?? json['updatedAt'] ?? json['updated_at']) ?? startDate;
+    return Trip(id: id, name: name, startDate: startDate, endDate: endDate, start: start, end: end, status: status, ownerId: tripOwnerId(json));
   }
 
   StageStatus _stageStatusFromLooseValue(dynamic value) => switch (value?.toString().trim().toLowerCase()) {
@@ -2063,7 +2227,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
 
   bool _canBeActiveTrip(Trip trip) => trip.status == TripStatus.active || trip.status == TripStatus.planned;
 
-  Trip _copyTrip(Trip trip, {DateTime? endDate, TripStatus? status, List<Stage>? stages}) => Trip(
+  Trip _copyTrip(Trip trip, {DateTime? endDate, TripStatus? status, List<Stage>? stages, List<Participant>? participants, String? ownerId, bool? localOnly}) => Trip(
         id: trip.id,
         name: trip.name,
         startDate: trip.startDate,
@@ -2071,56 +2235,76 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         start: trip.start,
         end: trip.end,
         status: status ?? trip.status,
-        ownerId: trip.ownerId,
+        ownerId: ownerId ?? trip.ownerId,
         stages: stages ?? trip.stages,
-        participants: trip.participants,
+        participants: participants ?? trip.participants,
+        localOnly: localOnly ?? trip.localOnly,
         offlineReady: trip.offlineReady,
       );
 
-  List<Trip> _mergeLocalTripSnapshots(List<Trip> baseTrips) {
-    final snapshots = store.readJson('local_trip_snapshots') ?? const <String, dynamic>{};
-    final byId = <String, Trip>{for (final trip in baseTrips) trip.id: trip};
+  List<Trip> _readTripSnapshots(String key, String owner) {
+    final snapshots = store.readJson(_tripKey(key, owner)) ?? const <String, dynamic>{};
+    final result = <Trip>[];
     for (final entry in snapshots.entries) {
-      if (entry.value is! Map) continue;
-      final local = _tripFromSnapshot(Map<String, dynamic>.from(entry.value as Map));
-      if (local.id.isEmpty) continue;
-      final current = byId[local.id];
-      if (current == null || (current.stages.isEmpty && local.stages.isNotEmpty) || local.ownerId.isEmpty) {
-        byId[local.id] = local;
+      try {
+        final raw = entry.value;
+        if (raw is! Map) continue;
+        final trip = _tripFromSnapshot(Map<String, dynamic>.from(raw));
+        if (trip.id.isEmpty || trip.id != entry.key || _tripDeleted(owner, trip.id)) continue;
+        if (key == 'local_trip_snapshots' && (!trip.localOnly || trip.ownerId != owner)) continue;
+        if (key == 'cloud_trip_snapshots' && (trip.localOnly || (trip.ownerId != owner && !trip.participants.any((p) => p.id == owner)))) continue;
+        result.add(trip);
+      } catch (_) {
+        // Keep malformed legacy entries on disk; never treat them as authority.
       }
+    }
+    return result;
+  }
+
+  Future<void> _migrateOwnedLocalTrips(String owner) async {
+    final marker = _tripKey('legacy_owned_migrated', owner);
+    if (store.readBool(marker)) return;
+    final key = _tripKey('local_trip_snapshots', owner);
+    final scoped = store.readJson(key) ?? <String, dynamic>{};
+    for (final legacyKey in ['local_trip_snapshots', 'completed_trip_snapshots']) {
+      final legacy = store.readJson(legacyKey) ?? const <String, dynamic>{};
+      for (final entry in legacy.entries) {
+        final raw = entry.value;
+        if (raw is! Map || raw['ownerId'] != owner || raw['id'] != entry.key || !isLegacyLocalTripId(entry.key)) continue;
+        scoped.putIfAbsent(entry.key, () => {...Map<String, dynamic>.from(raw), 'localOnly': true,
+          'participants': [{'id': owner, 'name': 'Du', 'role': 'owner'}]});
+      }
+    }
+    await store.writeJson(key, scoped);
+    await store.writeBool(marker, true);
+  }
+
+  void _restoreScopedTrips(String owner) {
+    trips = _mergeLocalTripSnapshots(_readTripSnapshots('cloud_trip_snapshots', owner), owner);
+    final storedActiveId = store.readString(_tripKey('active_trip_id', owner));
+    activeTrip = trips.where((trip) => trip.id == storedActiveId && _canBeActiveTrip(trip)).firstOrNull;
+    offline = trips.isNotEmpty;
+  }
+
+  List<Trip> _mergeLocalTripSnapshots(List<Trip> baseTrips, String owner) {
+    final byId = <String, Trip>{for (final trip in baseTrips) if (!_tripDeleted(owner, trip.id)) trip.id: trip};
+    for (final local in _readTripSnapshots('local_trip_snapshots', owner)) {
+      byId.putIfAbsent(local.id, () => local);
     }
     final result = byId.values.toList(growable: false);
     result.sort((a, b) => b.startDate.compareTo(a.startDate));
     return result;
   }
 
-  Future<void> _persistLocalTripSnapshot(Trip trip) async {
-    final snapshots = store.readJson('local_trip_snapshots') ?? <String, dynamic>{};
+  Future<void> _persistLocalTripSnapshot(Trip trip, String owner) async {
+    if (_tripDeleted(owner, trip.id) || (_tripOwner == owner && _deletingTrips.contains(trip.id))) {
+      throw StateError('Turen er slettet eller under sletting.');
+    }
+    if (trip.localOnly && trip.ownerId != owner) throw StateError('Turen tilhører en annen konto.');
+    final key = _tripKey(trip.localOnly ? 'local_trip_snapshots' : 'cloud_trip_snapshots', owner);
+    final snapshots = store.readJson(key) ?? <String, dynamic>{};
     snapshots[trip.id] = _tripToSnapshot(trip);
-    await store.writeJson('local_trip_snapshots', snapshots);
-  }
-
-  Future<void> _removeLocalTripSnapshot(String tripId) async {
-    final snapshots = store.readJson('local_trip_snapshots') ?? <String, dynamic>{};
-    if (snapshots.remove(tripId) != null) await store.writeJson('local_trip_snapshots', snapshots);
-  }
-
-  List<Trip> _mergeCompletedSnapshots(List<Trip> cloudTrips) {
-    final snapshots = store.readJson('completed_trip_snapshots') ?? const <String, dynamic>{};
-    final byId = <String, Trip>{for (final trip in cloudTrips) trip.id: trip};
-    for (final entry in snapshots.entries) {
-      if (entry.value is! Map) continue;
-      final snapshot = _tripFromSnapshot(Map<String, dynamic>.from(entry.value as Map));
-      final cloud = byId[entry.key];
-      if (cloud == null) {
-        byId[entry.key] = snapshot;
-      } else if (cloud.status == TripStatus.completed && cloud.stages.isEmpty && snapshot.stages.isNotEmpty) {
-        byId[entry.key] = _copyTrip(cloud, stages: snapshot.stages, endDate: snapshot.endDate);
-      }
-    }
-    final result = byId.values.toList(growable: false);
-    result.sort((a, b) => b.startDate.compareTo(a.startDate));
-    return result;
+    await store.writeJson(key, snapshots);
   }
 
   Map<String, dynamic> _tripToSnapshot(Trip trip) => {
@@ -2132,6 +2316,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         'end': trip.end,
         'status': trip.status.name,
         'ownerId': trip.ownerId,
+        'localOnly': trip.localOnly,
+        'participants': [for (final p in trip.participants) {'id': p.id, 'name': p.name, 'role': p.role, 'avatarUrl': p.avatarUrl}],
         'stages': [for (final stage in trip.stages) _stageToSnapshot(stage)],
       };
 
@@ -2178,6 +2364,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         end: json['end']?.toString() ?? 'Mål',
         status: TripStatus.values.where((value) => value.name == json['status']).firstOrNull ?? TripStatus.completed,
         ownerId: json['ownerId']?.toString() ?? '',
+        localOnly: json['localOnly'] == true,
+        participants: (json['participants'] as List? ?? const []).whereType<Map>().map((p) => Participant(id: p['id']?.toString() ?? '', name: p['name']?.toString() ?? 'GoVia-bruker', role: p['role']?.toString() ?? 'member', avatarUrl: p['avatarUrl']?.toString())).where((p) => p.id.isNotEmpty).toList(growable: false),
         stages: (json['stages'] as List? ?? const []).whereType<Map>().map((row) {
           final map = Map<String, dynamic>.from(row);
           final routes = (map['routeCandidates'] as List? ?? const []).whereType<Map>().map((routeRow) {
@@ -2241,32 +2429,36 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         }).toList(growable: false),
       );
 
-  Future<void> _flushPendingTripStatusUpdates() async {
-    if (!auth.signedIn) return;
-    final pending = store.readJson('pending_trip_status_updates') ?? <String, dynamic>{};
-    if (pending.isEmpty) return;
-    final remaining = <String, dynamic>{...pending};
+  Future<void> _flushPendingTripStatusUpdates(String owner, bool Function() current) async {
+    if (!current()) return;
+    final key = _tripKey('pending_trip_status_updates', owner);
+    final pending = store.readJson(key) ?? <String, dynamic>{};
     for (final entry in pending.entries) {
+      if (!current()) return;
       try {
-        final currentResult = await api.domain('trip', 'getById', [entry.key]);
-        final currentRaw = _unwrapScalar(currentResult);
-        if (currentRaw is! Map) {
-          remaining.remove(entry.key);
-          continue;
+        bool mutationCurrent() => current() && !_deletingTrips.contains(entry.key) && !_tripDeleted(owner, entry.key);
+        final result = await api.domainForSession('trip', 'getById', [entry.key], mutationCurrent);
+        final raw = _unwrapScalar(result);
+        if (raw is Map && tripOwnerId(Map<String, dynamic>.from(raw)) == owner) {
+          final row = Map<String, dynamic>.from(raw);
+          final meta = entry.value is Map ? Map<String, dynamic>.from(entry.value as Map) : <String, dynamic>{};
+          row['status'] = meta['status'] ?? 'Fullført';
+          if (meta['completedAt'] != null) row['endDate'] = meta['completedAt'];
+          final updated = await api.domainForSession('trip', 'update', [row], mutationCurrent);
+          if (_unwrapScalar(updated) is! Map) throw StateError('Serveren bekreftet ikke turoppdateringen.');
+        } else if (raw != null && raw is! Map) {
+          throw StateError('Ugyldig tursvar.');
         }
-        final current = Map<String, dynamic>.from(currentRaw);
-        final meta = entry.value is Map ? Map<String, dynamic>.from(entry.value as Map) : <String, dynamic>{};
-        current['status'] = meta['status'] ?? 'Fullført';
-        if (meta['completedAt'] != null) {
-          current['endDate'] = meta['completedAt'];
+        if (!current()) return;
+        final latest = store.readJson(key) ?? <String, dynamic>{};
+        if (jsonEncode(latest[entry.key]) == jsonEncode(entry.value)) {
+          latest.remove(entry.key);
+          await store.writeJson(key, latest);
         }
-        await api.domain('trip', 'update', [current]);
-        remaining.remove(entry.key);
       } catch (_) {
-        // Keep queued. Offline completion must not disappear from local history.
+        // Keep queued on transport failure; never issue a mutation as another user.
       }
     }
-    await store.writeJson('pending_trip_status_updates', remaining);
   }
 
 }

@@ -1,3 +1,29 @@
+# GoVia Mobile v0.1.157+158 – Mobile Media Overview & Trip Gallery
+
+- Adds the Medier workspace with Last opp, Mine opplastinger and Delte medier tabs and direct trip/stage gallery access.
+- Reads real ready media records from the existing paginated GoVia v0.86.650 registry, including own uploads from other devices and shared trip media from members. Supports trip, stage and media-type filtering, grid/list view, optional signed thumbnails and original preview.
+- Adds explicit Android gallery download using streamed temporary files and size verification, and owner-only unsharing through the existing unlink endpoint. No original deletion.
+- Keeps transfer queue separate from the registry and preserves foreground upload behavior. Private cloud history remains unavailable until cloud integration is implemented.
+- Adds nine Dart contract tests. No dependency, native navigation, backend, SQL or workflow changes. Tag `v0.1.157`, Android build 158; Flutter CI/device acceptance pending.
+
+# GoVia Mobile v0.1.156+157 – Media Upload Queue Reliability
+
+- Executes a selected batch automatically after one confirmation, preserving each request UUID and the existing backend v0.86.650 transfer protocol.
+- Isolates explicitly file-specific failures; unknown server errors, access denial, quota rejection and journal failures stop the queue safely. Failed files remain visible for follow-up; originals are never deleted.
+- Adds queue-wide pause and resume, foreground-only reconnect on connectivity restoration, and a shared progress summary showing confirmed bytes and server-confirmed completed files. Explicit manual pause and lifecycle/session invalidation prevent automatic restart.
+- Persists batch identifiers in the backward-compatible per-account journal; legacy records without a batch identifier remain readable. Cancelled transfers are separated from completed transfers. Allows the existing transfer overview to open during an active upload.
+- Adds 15 queue regression tests. No backend, SQL, dependency, native Android, Android Auto, navigation or cloud OAuth changes. GitHub tag `v0.1.156`, Android versionCode 157. Flutter/Android CI and device acceptance still required.
+- Next planned release: v0.1.157 Mobile Media Overview & Trip Gallery. Native background execution and durable source staging remain later work.
+
+# GoVia Mobile v0.1.155+156 – Trip Ownership, Membership & Synchronization Reliability
+
+- Loads owned trips and confirmed active memberships from the existing GoVia backend v0.86.650, including real participants and available profile names; administrative read access alone is not membership.
+- Counts the owner once, deduplicates active membership records and excludes unaccepted or banned memberships. Missing profile details do not remove participants.
+- Separates local trips from cloud snapshots, scopes trip storage and pending status updates per account, and prevents local rows from overriding authoritative server ownership. Legacy unscoped records are retained; only locally identified records with explicit matching owner IDs are migrated. Ownerless legacy drafts are not automatically claimed.
+- Checks the current owner before deletion and requires server-confirmed deletion for cloud trips. Protects refresh and session boundaries against delayed results. The media trip selector applies the same membership policy; the upload engine is unchanged.
+- No navigation-engine, native Android Auto, media-transfer, dependency or server changes. No SQL migration. GitHub tag `v0.1.155`, Android versionCode 156. Flutter/Android CI and real-device acceptance required.
+- Next planned release: v0.1.156 Media Upload Queue Reliability.
+
 # GoVia Mobile v0.1.154+155 – Shared Media Upload CI Repair
 
 - Fixes the analyzer's `curly_braces_in_flow_control_structures` finding in `media_transfers_screen.dart` without changing the empty-state behavior.

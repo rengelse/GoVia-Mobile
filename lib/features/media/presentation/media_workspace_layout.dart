@@ -3,21 +3,24 @@ import 'package:flutter/material.dart';
 // Keep the existing GoVia theme as the single source of visual styling.
 // Use a themed AppBar instead of GoViaScreen's fixed dark AppBar in light mode.
 class MediaWorkspaceLayout extends StatelessWidget {
-  const MediaWorkspaceLayout({super.key, required this.title, required this.children, this.actions});
+  const MediaWorkspaceLayout({super.key, required this.title, required this.children, this.actions, this.header, this.body});
 
   final String title;
   final List<Widget> children;
   final List<Widget>? actions;
+  final Widget? header, body;
 
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: Text(title), actions: actions),
     body: SafeArea(
       top: false,
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(18, 10, 18, 24),
-        children: children,
-      ),
+      child: Column(children: [
+        if (header != null) header!,
+        Expanded(child: body ?? ListView(
+          padding: const EdgeInsets.fromLTRB(18, 10, 18, 24), children: children,
+        )),
+      ]),
     ),
   );
 }

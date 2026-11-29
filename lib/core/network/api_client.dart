@@ -31,6 +31,20 @@ class ApiClient {
   Future<Map<String, dynamic>> domain(String repository, String method, List<Object?> args) =>
       postJson('/api/v1/domain/$repository/$method', {'args': args});
 
+  /// Check the session again after asynchronous token acquisition, before
+  /// dispatching a request. Discard responses from an invalidated session.
+  Future<Map<String, dynamic>> domainForSession(String repository, String method,
+      List<Object?> args, bool Function() current) async {
+    if (!current()) throw ApiException('Økten er endret.', code: 'session_changed');
+    final headers = await _headers();
+    if (!current()) throw ApiException('Økten er endret.', code: 'session_changed');
+    if (!headers.containsKey('authorization')) throw ApiException('Innlogging kreves.', code: 'missing_session');
+    final response = await _client.post(_uri('/api/v1/domain/$repository/$method'),
+        headers: headers, body: jsonEncode({'args': args}));
+    if (!current()) throw ApiException('Økten er endret.', code: 'session_changed');
+    return _decode(response);
+  }
+
   Future<Map<String, String>> _headers() async {
     final token = await accessTokenProvider?.call();
     return {

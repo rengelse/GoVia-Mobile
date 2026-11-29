@@ -31,9 +31,9 @@ class NewTripScreen extends StatelessWidget {
             ),
             _action(
               context,
-              Icons.cloud_upload_outlined,
-              'Last opp medier',
-              'Bilder og videoer til privat sky eller felleslagring.',
+              Icons.photo_library_outlined,
+              'Medier',
+              'Last opp og se egne og delte turmedier.',
               AppRoutes.mediaUpload,
               GoViaColors.orange,
             ),

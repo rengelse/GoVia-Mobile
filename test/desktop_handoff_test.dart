@@ -6,9 +6,9 @@ void main() {
   test('desktop handoff redeems an authenticated exact trip snapshot', () {
     final appState = File('lib/app/app_state.dart').readAsStringSync();
     expect(appState, contains('Future<Trip> redeemDesktopHandoff(String rawCode)'));
-    expect(appState, contains("api.domain('mobileHandoff', 'redeem', [token])"));
+    expect(appState, contains("api.domainForSession('mobileHandoff', 'redeem', [token], current)"));
     expect(appState, contains('rowTripId != base.id'));
-    expect(appState, contains("store.writeString('active_trip_id'"));
+    expect(appState, contains("store.writeString(_tripKey('active_trip_id', owner)"));
   });
 
   test('scanner consumes the handoff instead of showing the old placeholder', () {

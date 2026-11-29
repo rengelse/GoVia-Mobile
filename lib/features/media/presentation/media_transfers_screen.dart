@@ -28,6 +28,37 @@ class SharedTransferTile extends StatelessWidget {
   }
 }
 
+/// Shared summary and queue controls for both media workspaces.
+class SharedQueueOverview extends StatelessWidget {
+  const SharedQueueOverview({super.key, required this.controller});
+  final SharedMediaTransfers controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final summary = controller.summary;
+    return Card(child: Padding(padding: const EdgeInsets.all(14), child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        const SectionTitle('Samlet fremdrift'),
+        Text('${summary.completed} av ${summary.total} filer fullført'),
+        const SizedBox(height: 8),
+        LinearProgressIndicator(value: summary.fraction),
+        const SizedBox(height: 6),
+        Text('${mediaSize(summary.confirmedBytes)} av ${mediaSize(summary.totalBytes)} bekreftet overført'),
+        Wrap(spacing: 12, runSpacing: 4, children: [
+          Text('${summary.running} pågående'), Text('${summary.waiting} venter'),
+          Text('${summary.paused} på pause'), Text('${summary.failed} feilet'),
+          if (summary.cancelled > 0) Text('${summary.cancelled} avbrutt'),
+        ]),
+        if (controller.waitingForNetwork) const MediaWorkspaceNotice('Venter på nettverk. Køen fortsetter automatisk mens arbeidsflaten er åpen.'),
+        if (controller.queueRunning || controller.waitingForNetwork)
+          OutlinedButton.icon(onPressed: controller.pause, icon: const Icon(Icons.pause), label: const Text('Sett hele køen på pause')),
+        if (controller.canResumeQueue && !controller.waitingForNetwork)
+          FilledButton.icon(onPressed: controller.resumeQueue, icon: const Icon(Icons.play_arrow), label: const Text('Fortsett køen')),
+      ],
+    )));
+  }
+}
+
 class MediaTransfersScreen extends StatelessWidget {
   const MediaTransfersScreen({super.key, this.transfers});
   final SharedMediaTransfers? transfers;
@@ -48,17 +79,20 @@ class MediaTransfersScreen extends StatelessWidget {
     return ListenableBuilder(listenable: controller, builder: (context, _) {
       if (!controller.isCurrent()) return const MediaWorkspaceLayout(title: 'Overføringer', children: [MediaWorkspaceNotice('Logg inn og åpne medieopplasting på nytt.')]);
       final pending = controller.jobs.where((j) => !j.terminal).toList();
-      final complete = controller.jobs.where((j) => j.terminal).toList().reversed;
+      final complete = controller.jobs.where((j) => j.state == 'complete').toList().reversed;
+      final cancelled = controller.jobs.where((j) => j.state == 'cancelled').toList().reversed;
+      final active = controller.queueRunning && controller.active?.terminal == false ? controller.active : null;
       return MediaWorkspaceLayout(title: 'Overføringer', children: [
+        if (controller.summary.total > 0) SharedQueueOverview(controller: controller),
         const SectionTitle('Pågående'),
         if (controller.message != null) MediaWorkspaceNotice(controller.message!),
         if (!controller.loaded && !controller.busy) OutlinedButton(onPressed: controller.load, child: const Text('Prøv igjen')),
         if (pending.isEmpty) const Card(child: ListTile(leading: Icon(Icons.cloud_upload_outlined), title: Text('Ingen pågående overføringer'))),
-        for (final job in pending) SharedTransferTile(job: job, actions: [
-          if (controller.busy && controller.active?.id == job.id)
-            TextButton(onPressed: controller.pause, child: const Text('Pause')),
+        if (active != null) SharedTransferTile(job: active),
+        if (pending.any((j) => j.id != active?.id)) const SectionTitle('Venter / krever oppfølging'),
+        for (final job in pending.where((j) => j.id != active?.id)) SharedTransferTile(job: job, actions: [
           if (!controller.busy && controller.loaded) ...[
-            TextButton(onPressed: () => controller.resume(job.id), child: const Text('Fortsett')),
+            TextButton(onPressed: () => controller.resume(job.id), child: const Text('Fortsett herfra')),
             TextButton(onPressed: () async {
               final confirm = await showDialog<bool>(context: context, builder: (context) => AlertDialog(
                 title: const Text('Avbryt overføring?'), content: const Text('En eventuell uferdig serverkopi fjernes. Originalfilen beholdes.'),
@@ -72,7 +106,9 @@ class MediaTransfersScreen extends StatelessWidget {
         const SizedBox(height: 18), const SectionTitle('Fullført'),
         if (complete.isEmpty) const Card(child: ListTile(leading: Icon(Icons.history), title: Text('Ingen fullførte overføringer'))),
         for (final job in complete) SharedTransferTile(job: job),
-        const MediaWorkspaceNotice('Automatisk bakgrunnsoverføring er ikke aktivert. Fortsett manuelt når appen og kildefilen er tilgjengelig.'),
+        if (cancelled.isNotEmpty) const SectionTitle('Avbrutt'),
+        for (final job in cancelled) SharedTransferTile(job: job),
+        const MediaWorkspaceNotice('Bakgrunnsoverføring er ikke aktivert. Åpne arbeidsflaten og fortsett køen etter at appen har vært lukket.'),
       ]);
     });
   }

@@ -546,6 +546,7 @@ class Trip {
     this.ownerId = '',
     this.stages = const [],
     this.participants = const [],
+    this.localOnly = false,
     this.offlineReady = false,
   });
   final String id;
@@ -558,6 +559,7 @@ class Trip {
   final String ownerId;
   final List<Stage> stages;
   final List<Participant> participants;
+  final bool localOnly;
   final bool offlineReady;
 }
 

@@ -82,6 +82,12 @@ class StageDetailScreen extends StatelessWidget {
         const SizedBox(height: 10),
         OutlinedButton.icon(
           onPressed: () => Navigator.pushNamed(context, AppRoutes.mediaUpload,
+            arguments: MediaUploadArgs.forStage(s.id, AppScope.of(context).trips, showGallery: true)),
+          icon: const Icon(Icons.photo_library_outlined), label: const Text('Etappemedier'),
+        ),
+        const SizedBox(height: 10),
+        OutlinedButton.icon(
+          onPressed: () => Navigator.pushNamed(context, AppRoutes.mediaUpload,
             arguments: MediaUploadArgs.forStage(s.id, AppScope.of(context).trips)),
           icon: const Icon(Icons.cloud_upload_outlined), label: const Text('Last opp medier'),
         ),

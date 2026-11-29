@@ -13,7 +13,7 @@ void main() {
   test('own trips can be deleted through owner-scoped trip repository', () {
     final state = File('lib/app/app_state.dart').readAsStringSync();
     final screen = File('lib/features/trips/presentation/trips_screen.dart').readAsStringSync();
-    expect(state, contains("api.domain('trip', 'delete'"));
+    expect(state, contains("api.domainForSession('trip', 'delete'"));
     expect(state, contains("'ownerId': user.id"));
     expect(state, contains('Bare tureier kan slette denne turen.'));
     expect(screen, contains('Slett tur'));
