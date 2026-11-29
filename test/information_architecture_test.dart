@@ -22,7 +22,7 @@ void main() {
     expect(source, contains("AppBar(title: const Text('Turer'))"));
     expect(source, contains("'Mine turer'"));
     expect(source, contains('AppRoutes.trips'));
-    expect(source, contains("'Hent fra GoVia Desktop'"));
+    expect(source, contains("'Hent tur via QR-kode'"));
     expect(source, contains("'Planlegg tur'"));
     expect(source, contains("'Opprett rundtur'"));
     expect(source, contains("'Ta opp tur'"));

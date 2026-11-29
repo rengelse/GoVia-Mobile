@@ -25,17 +25,15 @@ class MapHomeScrim extends StatelessWidget {
 }
 
 class MapHomeTopBar extends StatelessWidget {
-  const MapHomeTopBar({super.key, required this.state, required this.onProfile, required this.onWeather});
+  const MapHomeTopBar({super.key, required this.state, required this.onWeather});
 
   final AppState state;
-  final VoidCallback onProfile;
   final VoidCallback onWeather;
 
   @override
   Widget build(BuildContext context) {
     final WeatherPoint? weather = state.mapWeather?.points.firstOrNull;
     final location = state.mapWeatherLoading ? 'Henter vær' : weather == null ? 'Trykk for info' : 'I dag';
-    final String? avatarUrl = state.profile?.avatarUrl?.toString();
     return Row(
       children: [
         Expanded(child: Align(alignment: Alignment.centerLeft, child: Container(
@@ -74,21 +72,6 @@ class MapHomeTopBar extends StatelessWidget {
                 const SizedBox(width: 2),
                 Icon(Icons.chevron_right_rounded, size: 18, color: Theme.of(context).colorScheme.onSurfaceVariant),
               ],
-            ),
-          ),
-        ),
-        const SizedBox(width: 9),
-        InkWell(
-          onTap: onProfile,
-          borderRadius: BorderRadius.circular(999),
-          child: Container(
-            padding: const EdgeInsets.all(2),
-            decoration: const BoxDecoration(color: GoViaColors.orange, shape: BoxShape.circle),
-            child: CircleAvatar(
-              radius: 19,
-              backgroundColor: Theme.of(context).colorScheme.surfaceContainerHighest,
-              backgroundImage: avatarUrl != null && avatarUrl.isNotEmpty ? NetworkImage(avatarUrl) : null,
-              child: avatarUrl != null && avatarUrl.isNotEmpty ? null : Icon(Icons.person_rounded, color: Theme.of(context).colorScheme.onSurface),
             ),
           ),
         ),

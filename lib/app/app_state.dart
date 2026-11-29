@@ -1360,13 +1360,13 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     if (latest == null || _deletingTrips.contains(latest.id)) return;
     activeTrip = latest;
     chatConversationId = null;
+    chatLoading = false;
     messages = const [];
     await store.writeString(_tripKey('active_trip_id', owner), trip.id);
     if (!_tripSessionCurrent(owner, generation)) return;
     notifyListeners();
     _scheduleAndroidAutoSync();
     if (auth.signedIn) {
-      try { await refreshChat(); } catch (_) {}
       unawaited(refreshTripWeather(latest));
     }
   }
@@ -1682,6 +1682,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       if (conversationId == null || conversationId.isEmpty) {
         final ensured = await api.domainForSession('chat', 'ensureTrip', [trip.id], current);
         conversationId = _unwrapScalar(ensured)?.toString();
+        if (!current()) return;
         if (conversationId == null || conversationId.isEmpty) throw StateError('Kunne ikke åpne tur-chat.');
         chatConversationId = conversationId;
       }

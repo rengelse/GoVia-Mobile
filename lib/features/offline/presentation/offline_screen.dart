@@ -8,7 +8,13 @@ import 'offline_area_picker.dart';
 import 'offline_catalog_screen.dart';
 
 class OfflineScreen extends StatelessWidget {
-  const OfflineScreen({super.key});
+  const OfflineScreen({super.key, this.tripId});
+  final String? tripId;
+
+  Trip? _selectedTrip(BuildContext context) {
+    final state = AppScope.of(context);
+    return tripId == null ? state.activeTrip : state.tripById(tripId);
+  }
   Future<void> _run(BuildContext context, Future<void> Function() action) async {
     try { await action(); }
     catch (error) {
@@ -16,7 +22,7 @@ class OfflineScreen extends StatelessWidget {
     }
   }
   Future<void> _trip(BuildContext context, OfflineMapController controller) async {
-    final trip = AppScope.of(context).activeTrip;
+    final trip = _selectedTrip(context);
     if (trip == null) return;
     await _run(context, () async {
       final area = await configureOfflineArea(context, OfflineArea.forTrip(trip));
@@ -24,7 +30,8 @@ class OfflineScreen extends StatelessWidget {
     });
   }
   Future<void> _area(BuildContext context, OfflineMapController controller) async {
-    final geometry = AppScope.of(context).activeTrip == null ? const <GeoPoint>[] : OfflineArea.officialGeometry(AppScope.of(context).activeTrip!);
+    final trip = _selectedTrip(context);
+    final geometry = trip == null ? const <GeoPoint>[] : OfflineArea.officialGeometry(trip);
     final point = geometry.isEmpty ? null : LatLng(geometry.first.lat, geometry.first.lon);
     final area = await Navigator.of(context).push<OfflineArea>(MaterialPageRoute(builder: (_) => OfflineAreaPicker(initialPoint: point)));
     if (context.mounted && area != null) await _run(context, () => controller.download(area));
@@ -39,7 +46,7 @@ class OfflineScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final controller = OfflineMapScope.of(context);
-    final trip = AppScope.of(context).activeTrip;
+    final trip = _selectedTrip(context);
     return Scaffold(appBar: AppBar(title: const Text('Offlinekart'), actions: [
       IconButton(tooltip: 'Oppdater oversikt', onPressed: () => controller.refresh(), icon: const Icon(Icons.refresh)),
     ]), body: RefreshIndicator(onRefresh: controller.refresh, child: ListView(

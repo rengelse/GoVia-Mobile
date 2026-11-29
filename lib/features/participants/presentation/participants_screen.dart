@@ -1,71 +1,54 @@
 import 'package:flutter/material.dart';
+import '../../../app/app_routes.dart';
 import '../../../app/app_scope.dart';
-import '../../../core/theme/govia_theme.dart';
-import '../../../core/widgets/govia_widgets.dart';
 import '../../../core/widgets/screen_scaffold.dart';
 
 class ParticipantsScreen extends StatelessWidget {
-  const ParticipantsScreen({super.key});
+  const ParticipantsScreen({super.key, this.tripId});
+  final String? tripId;
 
   @override
   Widget build(BuildContext context) {
-    final people = AppScope.of(context).activeTrip?.participants ?? const [];
+    final state = AppScope.of(context);
+    final trip = tripId == null ? state.activeTrip : state.tripById(tripId);
+    if (trip == null) {
+      return const GoViaScreen(title: 'Deltakere', child: Text('Turen er ikke tilgjengelig.'));
+    }
     return GoViaScreen(
       title: 'Deltakere',
+      subtitle: trip.name,
+      actions: [
+        if (!trip.localOnly)
+          IconButton(
+            tooltip: 'Tur-chat',
+            icon: const Icon(Icons.chat_bubble_outline),
+            onPressed: () async {
+              final session = state.tripSessionGeneration;
+              if (state.activeTrip?.id != trip.id) await state.selectTrip(trip);
+              if (context.mounted && state.tripSessionGeneration == session && state.activeTrip?.id == trip.id) {
+                Navigator.pushNamed(context, AppRoutes.chat);
+              }
+            },
+          ),
+      ],
       child: Column(
         children: [
-          for (final p in people)
+          if (trip.participants.isEmpty) const Text('Ingen deltakere er registrert.'),
+          for (final p in trip.participants)
             Padding(
               padding: const EdgeInsets.only(bottom: 10),
               child: Card(
                 child: ListTile(
-                  leading: CircleAvatar(child: Text(p.name.isEmpty ? '?' : p.name[0])),
-                  title: Text(p.name, style: const TextStyle(fontWeight: FontWeight.w800)),
-                  subtitle: Text(p.role == 'owner' ? 'Tureier' : 'Deltaker'),
-                  trailing: StatusPill(
-                    p.online ? 'Online' : 'Offline',
-                    color: p.online ? GoViaColors.green : GoViaColors.muted,
+                  leading: CircleAvatar(
+                    foregroundImage: p.avatarUrl?.isNotEmpty == true ? NetworkImage(p.avatarUrl!) : null,
+                    child: Text(p.name.isEmpty ? '?' : p.name.characters.first),
                   ),
-                  onTap: () => _openProfile(context, p.name, p.role),
+                  title: Text(p.name.isEmpty ? 'Deltaker' : p.name, style: const TextStyle(fontWeight: FontWeight.w800)),
+                  subtitle: Text(p.role == 'owner' ? 'Tureier' : 'Deltaker'),
                 ),
               ),
             ),
         ],
-      ),
-    );
-  }
-
-  Future<void> _openProfile(BuildContext context, String name, String role) {
-    return showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      builder: (sheetContext) => Padding(
-        padding: const EdgeInsets.fromLTRB(22, 8, 22, 32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                CircleAvatar(radius: 28, child: Text(name.isEmpty ? '?' : name[0], style: const TextStyle(fontSize: 22))),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(name, style: Theme.of(sheetContext).textTheme.titleLarge),
-                      Text(role == 'owner' ? 'Tureier' : 'Deltaker', style: const TextStyle(color: GoViaColors.muted)),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 18),
-            const Text('Kort profil', style: TextStyle(fontWeight: FontWeight.w900)),
-            const SizedBox(height: 6),
-            const Text('Profilfelter og avatar hentes fra GoVia-profilen når mobil snapshot-kontrakten er låst.'),
-          ],
-        ),
       ),
     );
   }

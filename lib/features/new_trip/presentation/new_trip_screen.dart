@@ -39,14 +39,6 @@ class NewTripScreen extends StatelessWidget {
             ),
             _action(
               context,
-              Icons.qr_code_scanner_rounded,
-              'Hent fra GoVia Desktop',
-              'Skann sikker QR-kode.',
-              AppRoutes.invitation,
-              GoViaColors.cyan,
-            ),
-            _action(
-              context,
               Icons.alt_route_rounded,
               'Planlegg tur',
               'Velg start, stopp og mål. Sammenlign ruter.',
@@ -68,6 +60,11 @@ class NewTripScreen extends StatelessWidget {
               'Registrer den faktiske turen mens du kjører.',
               AppRoutes.recordRide,
               GoViaColors.green,
+            ),
+            TextButton.icon(
+              onPressed: () => Navigator.pushNamed(context, AppRoutes.invitation),
+              icon: const Icon(Icons.qr_code_scanner_rounded),
+              label: const Text('Hent tur via QR-kode'),
             ),
           ],
         ),

@@ -24,7 +24,7 @@ class ProfileOverview extends StatelessWidget {
     ProfileSection.settings => '${transportLabel(profile.preferredTransport)} · navigasjon og utseende',
     ProfileSection.privacy => 'Synlighet og posisjonsdeling',
     ProfileSection.routes => 'Lagrede og publiserte turer',
-    ProfileSection.app => 'Offlinekart, varsler og oppdateringer',
+    ProfileSection.app => 'Offlinekart og oppdateringer',
   };
 
   @override

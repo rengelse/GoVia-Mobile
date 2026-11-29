@@ -234,9 +234,14 @@ class _NotificationTile extends StatelessWidget {
   Future<void> _openTarget(BuildContext context, GoViaNotification item) async {
     final state = AppScope.of(context);
     final targetTrip = state.tripById(item.target.tripId);
+    if (item.target.tripId != null && targetTrip == null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Turen er ikke tilgjengelig akkurat nå.')));
+      return;
+    }
+    final session = state.tripSessionGeneration;
     if (targetTrip != null && state.activeTrip?.id != targetTrip.id) {
       await state.selectTrip(targetTrip);
-      if (!context.mounted) return;
+      if (!context.mounted || state.tripSessionGeneration != session || state.activeTrip?.id != targetTrip.id) return;
     }
     switch (item.target.type) {
       case GoViaNotificationTargetType.trip:
@@ -245,11 +250,13 @@ class _NotificationTile extends StatelessWidget {
         final stage = state.stageById(item.target.stageId, tripId: item.target.tripId);
         if (stage != null) Navigator.pushNamed(context, AppRoutes.stage, arguments: stage);
       case GoViaNotificationTargetType.group:
-        Navigator.pushNamed(context, AppRoutes.groupLive);
+        if (targetTrip != null) Navigator.pushNamed(context, AppRoutes.participants, arguments: targetTrip.id);
       case GoViaNotificationTargetType.weather:
         Navigator.pushNamed(context, AppRoutes.weather);
       case GoViaNotificationTargetType.offline:
-        Navigator.pushNamed(context, AppRoutes.offline);
+        if (item.target.tripId == null || targetTrip != null) {
+          Navigator.pushNamed(context, AppRoutes.offline, arguments: targetTrip?.id);
+        }
       case GoViaNotificationTargetType.chat:
         Navigator.pushNamed(context, AppRoutes.chat);
       case GoViaNotificationTargetType.none:
@@ -290,7 +297,7 @@ class _EmptyNotifications extends StatelessWidget {
 String _targetLabel(GoViaNotificationTargetType type) => switch (type) {
       GoViaNotificationTargetType.trip => 'Åpne tur',
       GoViaNotificationTargetType.stage => 'Åpne etappe',
-      GoViaNotificationTargetType.group => 'Åpne gruppe',
+      GoViaNotificationTargetType.group => 'Åpne deltakere',
       GoViaNotificationTargetType.weather => 'Åpne vær',
       GoViaNotificationTargetType.offline => 'Åpne offline',
       GoViaNotificationTargetType.chat => 'Åpne chat',

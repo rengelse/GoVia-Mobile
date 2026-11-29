@@ -4,24 +4,35 @@ import '../../../app/app_scope.dart';
 import '../../../core/theme/govia_theme.dart';
 import '../../../domain/models.dart';
 
+// A user-selected filter takes precedence over this automatic initial view.
+TripStatus defaultTripStatus(Map<TripStatus, int> counts) {
+  for (final status in [TripStatus.active, TripStatus.planned, TripStatus.completed, TripStatus.archived]) {
+    if ((counts[status] ?? 0) > 0) return status;
+  }
+  return TripStatus.planned;
+}
+
 class TripsScreen extends StatefulWidget {
-  const TripsScreen({super.key});
+  const TripsScreen({super.key, this.initialStatus});
+  final TripStatus? initialStatus;
 
   @override
   State<TripsScreen> createState() => _TripsScreenState();
 }
 
 class _TripsScreenState extends State<TripsScreen> {
-  TripStatus selected = TripStatus.planned;
+  TripStatus? _selected;
 
   @override
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
-    final trips = state.trips.where((trip) => trip.status == selected).toList(growable: false)
-      ..sort((a, b) => b.startDate.compareTo(a.startDate));
     final counts = <TripStatus, int>{
       for (final status in TripStatus.values) status: state.trips.where((trip) => trip.status == status).length,
     };
+    final selected = _selected ?? widget.initialStatus ?? defaultTripStatus(counts);
+    final historical = selected == TripStatus.completed || selected == TripStatus.archived;
+    final trips = state.trips.where((trip) => trip.status == selected).toList(growable: false)
+      ..sort((a, b) => historical ? b.endDate.compareTo(a.endDate) : b.startDate.compareTo(a.startDate));
 
     return Scaffold(
       appBar: AppBar(
@@ -40,7 +51,7 @@ class _TripsScreenState extends State<TripsScreen> {
               style: TextStyle(color: state.offline ? GoViaColors.orange : GoViaColors.muted),
             ),
           const SizedBox(height: 18),
-          _StatusSelector(counts: counts, selected: selected, onSelected: (value) => setState(() => selected = value)),
+          _StatusSelector(counts: counts, selected: selected, onSelected: (value) => setState(() => _selected = value)),
           const SizedBox(height: 22),
           Row(
             children: [
@@ -100,9 +111,9 @@ class _TripsScreenState extends State<TripsScreen> {
 
   String _title(TripStatus status) => switch (status) {
         TripStatus.planned => 'Planlagte turer',
-        TripStatus.active => 'Aktive turer',
+        TripStatus.active => 'Pågående turer',
         TripStatus.completed => 'Fullførte turer',
-        TripStatus.archived => 'Arkiv',
+        TripStatus.archived => 'Arkiverte turer',
       };
 }
 
@@ -117,8 +128,8 @@ class _StatusSelector extends StatelessWidget {
         scrollDirection: Axis.horizontal,
         child: Row(
           children: [
-            _chip(TripStatus.planned, 'Planlagt'),
             _chip(TripStatus.active, 'Aktiv'),
+            _chip(TripStatus.planned, 'Planlagt'),
             _chip(TripStatus.completed, 'Fullført'),
             _chip(TripStatus.archived, 'Arkiv'),
           ],
@@ -207,6 +218,7 @@ class _TripCard extends StatelessWidget {
                 spacing: 8,
                 runSpacing: 8,
                 children: [
+                  _Metric(icon: Icons.calendar_today_outlined, label: _date(trip.status == TripStatus.completed || trip.status == TripStatus.archived ? trip.endDate : trip.startDate)),
                   _Metric(icon: Icons.route_outlined, label: distanceMeters > 0 ? '${(distanceMeters / 1000).toStringAsFixed(distanceMeters >= 100000 ? 0 : 1)} km' : '${trip.stages.length} etapper'),
                   if (durationSeconds > 0) _Metric(icon: Icons.schedule_outlined, label: _duration(durationSeconds)),
                   _Metric(icon: Icons.group_outlined, label: '${trip.participants.length} deltakere'),
@@ -218,6 +230,8 @@ class _TripCard extends StatelessWidget {
       ),
     );
   }
+
+  static String _date(DateTime value) => '${value.day.toString().padLeft(2, '0')}.${value.month.toString().padLeft(2, '0')}.${value.year}';
 
   static String _duration(int seconds) {
     final minutes = (seconds / 60).round();
@@ -264,9 +278,9 @@ class _EmptyState extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final text = switch (status) {
-      TripStatus.planned => 'Ingen planlagte turer. Opprett en ny tur eller hent en fra Desktop.',
+      TripStatus.planned => 'Ingen planlagte turer. Opprett en ny tur eller hent en tur via QR-kode.',
       TripStatus.active => 'Ingen tur er aktiv akkurat nå.',
-      TripStatus.completed => 'Ingen fullførte turer ennå.',
+      TripStatus.completed => 'Ingen fullførte turer ennå. En tur vises her når siste etappe er fullført.',
       TripStatus.archived => 'Arkivet er tomt.',
     };
     return Container(

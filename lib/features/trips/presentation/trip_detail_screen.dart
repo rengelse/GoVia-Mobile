@@ -24,7 +24,7 @@ class TripDetailScreen extends StatelessWidget {
     final value = matching;
     if (value == null) return const GoViaScreen(title: 'Tur', child: Text('Ingen tur valgt.'));
     final stages = [...value.stages]..sort((a,b) => a.day != b.day ? a.day.compareTo(b.day) : a.order.compareTo(b.order));
-    return GoViaScreen(title: value.name, actions: [IconButton(onPressed: () => Navigator.pushNamed(context, AppRoutes.offline), icon: const Icon(Icons.download_for_offline_outlined))], child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+    return GoViaScreen(title: value.name, actions: [IconButton(onPressed: () => Navigator.pushNamed(context, AppRoutes.offline, arguments: value.id), icon: const Icon(Icons.download_for_offline_outlined))], child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       RouteMapCard(height: 250, points: _tripGeometry(stages), waypoints: [for (final stage in stages) ...stage.waypoints], label: '${value.start} → ${value.end}'), const SizedBox(height: 16),
       if (stages.isNotEmpty) ...[
         SizedBox(
@@ -58,7 +58,7 @@ class TripDetailScreen extends StatelessWidget {
       )),
       const SizedBox(height: 22), SectionTitle('Etapper', trailing: TextButton(onPressed: () => Navigator.pushNamed(context, AppRoutes.stages, arguments: value), child: const Text('Alle'))),
       for (final s in stages) _stageRow(context, s),
-      const SizedBox(height: 16), Row(children: [Expanded(child: OutlinedButton.icon(onPressed: () => Navigator.pushNamed(context, AppRoutes.participants), icon: const Icon(Icons.group_outlined), label: const Text('Deltakere'))), const SizedBox(width: 10), Expanded(child: OutlinedButton.icon(onPressed: () => Navigator.pushNamed(context, AppRoutes.weather), icon: const Icon(Icons.cloud_outlined), label: const Text('Vær')))]),
+      const SizedBox(height: 16), Row(children: [Expanded(child: OutlinedButton.icon(onPressed: () => Navigator.pushNamed(context, AppRoutes.participants, arguments: value.id), icon: const Icon(Icons.group_outlined), label: const Text('Deltakere'))), const SizedBox(width: 10), Expanded(child: OutlinedButton.icon(onPressed: () => Navigator.pushNamed(context, AppRoutes.weather), icon: const Icon(Icons.cloud_outlined), label: const Text('Vær')))]),
     ]));
   }
 

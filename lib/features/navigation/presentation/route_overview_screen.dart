@@ -13,9 +13,12 @@ class RouteOverviewScreen extends StatefulWidget {
 class _RouteOverviewScreenState extends State<RouteOverviewScreen> {
   String? selected;
   @override Widget build(BuildContext context) {
-    final trip = AppScope.of(context).activeTrip;
+    final state = AppScope.of(context);
+    final trip = state.activeTrip;
     final s = widget.stage ?? (trip != null && trip.stages.isNotEmpty ? trip.stages.first : null);
     if (s == null) return const GoViaScreen(title: 'Rute', child: Text('Ingen rute tilgjengelig.'));
+    final parents = state.trips.where((item) => item.stages.any((stage) => stage.id == s.id)).toList(growable: false);
+    final tripId = parents.length == 1 ? parents.single.id : null;
     final candidates = s.routeCandidates;
     selected ??= s.officialRouteId ?? (candidates.isNotEmpty ? candidates.first.id : null);
     RouteCandidate? preview;
@@ -47,7 +50,7 @@ class _RouteOverviewScreenState extends State<RouteOverviewScreen> {
           ),
         const SizedBox(height: 8),
       ],
-      Row(children: [Expanded(child: OutlinedButton.icon(onPressed: () => Navigator.pushNamed(context, AppRoutes.offline), icon: const Icon(Icons.download_for_offline_outlined), label: const Text('Last ned'))), const SizedBox(width: 10), Expanded(child: FilledButton.icon(onPressed: () async { await AppScope.of(context).startNavigationStage(s); if (context.mounted) Navigator.pushNamed(context, AppRoutes.navigation, arguments: s); }, icon: const Icon(Icons.navigation_rounded), label: const Text('Start navigasjon')))]),
+      Row(children: [Expanded(child: OutlinedButton.icon(onPressed: tripId == null ? null : () => Navigator.pushNamed(context, AppRoutes.offline, arguments: tripId), icon: const Icon(Icons.download_for_offline_outlined), label: const Text('Last ned'))), const SizedBox(width: 10), Expanded(child: FilledButton.icon(onPressed: () async { await AppScope.of(context).startNavigationStage(s); if (context.mounted) Navigator.pushNamed(context, AppRoutes.navigation, arguments: s); }, icon: const Icon(Icons.navigation_rounded), label: const Text('Start navigasjon')))]),
       const SizedBox(height: 18), const Card(child: Padding(padding: EdgeInsets.all(16), child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [Icon(Icons.info_outline, color: GoViaColors.blue), SizedBox(width: 10), Expanded(child: Text('Ved avvik skal GoVia føre deg tilbake til den offisielle ruten. Større omruting skal aldri erstatte den planlagte ruten uten at du velger det.'))]))),
     ]));
   }

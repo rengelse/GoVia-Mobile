@@ -17,7 +17,7 @@ void main() {
   });
 
   test('history has no production dummy trips', () {
-    final history = File('lib/features/history/presentation/history_screen.dart').readAsStringSync();
+    final history = File('lib/features/trips/presentation/trips_screen.dart').readAsStringSync();
     expect(history, isNot(contains('Vestland rundt')));
     expect(history, isNot(contains('Sørlandet')));
     expect(history, isNot(contains('Jæren søndagstur')));

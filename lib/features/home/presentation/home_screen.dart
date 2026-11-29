@@ -344,7 +344,6 @@ class _HomeScreenState extends State<HomeScreen> {
                 padding: const EdgeInsets.fromLTRB(12, 2, 12, 0),
                 child: MapHomeTopBar(
                   state: state,
-                  onProfile: () => state.setShellIndex(2),
                   onWeather: _showWeather,
                 ),
               ),

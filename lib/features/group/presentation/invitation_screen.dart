@@ -50,7 +50,7 @@ class _InvitationScreenState extends State<InvitationScreen> {
 
   @override
   Widget build(BuildContext context) => GoViaScreen(
-        title: 'Hent fra Desktop',
+        title: 'Hent tur via QR-kode',
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [

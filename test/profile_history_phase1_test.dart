@@ -20,7 +20,7 @@ void main() {
 
   test('history hydrates stages and persists completed status', () {
     final state = File('lib/app/app_state.dart').readAsStringSync();
-    final history = File('lib/features/history/presentation/history_screen.dart').readAsStringSync();
+    final history = File('lib/features/trips/presentation/trips_screen.dart').readAsStringSync();
 
     expect(state, contains("api.domainForSession('stage', 'listForTrip'"));
     expect(state, contains('_stageFromLooseJson'));
@@ -33,6 +33,7 @@ void main() {
     expect(history, contains('Pågående turer'));
     expect(history, contains('Fullførte turer'));
     expect(history, contains('Arkiverte turer'));
-    expect(history, contains('Lagrede community-ruter og kataloginnhold legges ikke automatisk i historikken.'));
+    expect(history, contains('state.trips.where'));
+    expect(history, isNot(contains('publishedRoutes')));
   });
 }

@@ -1,3 +1,14 @@
+# GoVia Mobile v0.1.159+160 – UX & Information Architecture Cleanup
+
+- Prioritizes ongoing trips; respects an explicitly selected trip status. Consolidates legacy history into the canonical trip list while preserving dates and all status filters.
+- Removes duplicate profile and notification shortcuts. QR handoff remains available as a secondary action, not a prerequisite for mobile planning.
+- Replaces the unfinished live group screen with the actual participant list, retains chat access, and removes unverified presence labels and developer-only profile copy.
+- Passes explicit trip IDs to participants and offline maps from trip details, route overview and applicable notifications; avoids falling back to an unrelated trip when the requested trip is missing.
+- Removes chat loading from the trip-selection critical path. Adds a stale-session check before assigning a chat conversation.
+- Preserves existing main navigation, native navigation/Android Auto, media transfer, server API and subscription contracts. No database migration or backend deployment.
+- Phase 1 foundational cleanup only: larger layout changes, durable offline travel packages, mobile visibility, travel documents, server trip creation and invitations remain follow-up work. Existing Discover and POI routes retained pending review.
+- GitHub tag `v0.1.159`, Android versionCode 160. Flutter/Android CI and device acceptance required.
+
 # GoVia Mobile v0.1.158+159 – Media Overview CI Repair
 
 - Resolves `sort_child_properties_last` in the media workspace by moving the unchanged `children` argument after `body`.
