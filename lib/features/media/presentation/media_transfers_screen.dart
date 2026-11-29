@@ -5,24 +5,49 @@ import '../data/media_selection.dart';
 import '../data/shared_media_transfers.dart';
 import 'media_workspace_layout.dart';
 
+Future<void> confirmMediaCancellation(BuildContext context, SharedMediaTransfers controller, {String? id}) async {
+  final confirm = await showDialog<bool>(context: context, builder: (context) => AlertDialog(
+    title: Text(id == null ? 'Avbryt alle opplastinger?' : 'Avbryt opplasting?'),
+    content: const Text('Uferdige overføringer stoppes og ryddes opp på serveren. Ferdige medier og originalfilene beholdes.'),
+    actions: [
+      TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Behold')),
+      TextButton(onPressed: () => Navigator.pop(context, true), child: Text(id == null ? 'Avbryt alle' : 'Avbryt fil')),
+    ],
+  ));
+  if (confirm != true || !context.mounted || !controller.isCurrent()) return;
+  if (id == null) {
+    await controller.discardAll();
+  } else {
+    await controller.discard(id);
+  }
+}
+
 class SharedTransferTile extends StatelessWidget {
-  const SharedTransferTile({super.key, required this.job, this.actions = const []});
+  const SharedTransferTile({super.key, required this.job, this.controller, this.actions = const []});
   final SharedTransfer job;
+  final SharedMediaTransfers? controller;
   final List<Widget> actions;
   @override
   Widget build(BuildContext context) {
-    final label = switch (job.state) {
-      'complete' => 'Fullført', 'cancelled' => 'Avbrutt', 'failed' => 'Feilet', 'paused' => 'På pause',
+    final label = job.cancelRequested ? 'Avbryter / opprydding' : switch (job.state) {
+      'complete' => 'Fullført', 'cancelled' => 'Avbrutt', 'duplicate' => 'Allerede lastet opp', 'failed' => 'Feilet', 'paused' => 'På pause',
       'sending' => 'Laster opp', 'verifying' => 'Verifiserer', 'preparing' => 'Klargjør', _ => 'Venter',
     };
-    return Card(child: Padding(padding: const EdgeInsets.all(14), child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      ListTile(contentPadding: EdgeInsets.zero, leading: Icon(job.mime.startsWith('video/') ? Icons.movie_outlined : Icons.image_outlined),
+    final engine = controller;
+    return Card(child: Padding(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8), child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      ListTile(contentPadding: EdgeInsets.zero, dense: true,
+        leading: Icon(job.mime.startsWith('video/') ? Icons.movie_outlined : Icons.image_outlined),
         title: Text(job.name, maxLines: 2, overflow: TextOverflow.ellipsis),
-        subtitle: Text('Felles · ${job.tripName}\n$label'),
-        trailing: job.state == 'complete' ? const Icon(Icons.check_circle_outline) : null),
-      if (!job.terminal) LinearProgressIndicator(value: job.state == 'preparing' || job.state == 'verifying' ? null : job.offset / job.bytes),
-      Text('${mediaSize(job.offset)} av ${mediaSize(job.bytes)}'),
-      if (job.notice != null) MediaWorkspaceNotice(job.notice!),
+        subtitle: Text('$label · ${job.tripName}'),
+        trailing: job.state == 'complete' || job.state == 'duplicate' ? const Icon(Icons.check_circle_outline) : engine != null && engine.canCancel && !job.terminal && !job.cancelRequested
+          ? IconButton(tooltip: 'Avbryt ${job.name}', icon: Icon(Icons.cancel_outlined, color: Theme.of(context).colorScheme.error),
+              onPressed: () => confirmMediaCancellation(context, engine, id: job.id)) : null),
+      if (!job.terminal && !job.cancelRequested) ...[
+        LinearProgressIndicator(value: job.state == 'preparing' || job.state == 'verifying' ? null : job.offset / job.bytes),
+        const SizedBox(height: 4),
+        Text('${mediaSize(job.offset)} av ${mediaSize(job.bytes)}', style: Theme.of(context).textTheme.bodySmall),
+      ],
+      if (job.notice != null && job.state != 'duplicate') MediaWorkspaceNotice(job.notice!),
       if (actions.isNotEmpty) Wrap(alignment: WrapAlignment.end, spacing: 8, children: actions),
     ])));
   }
@@ -38,7 +63,7 @@ class SharedQueueOverview extends StatelessWidget {
     final summary = controller.summary;
     return Card(child: Padding(padding: const EdgeInsets.all(14), child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        const SectionTitle('Samlet fremdrift'),
+        SectionTitle('Samlet fremdrift', trailing: Text('${(summary.fraction * 100).round()} %', style: Theme.of(context).textTheme.titleMedium)),
         Text('${summary.completed} av ${summary.total} filer fullført'),
         const SizedBox(height: 8),
         LinearProgressIndicator(value: summary.fraction),
@@ -48,12 +73,21 @@ class SharedQueueOverview extends StatelessWidget {
           Text('${summary.running} pågående'), Text('${summary.waiting} venter'),
           Text('${summary.paused} på pause'), Text('${summary.failed} feilet'),
           if (summary.cancelled > 0) Text('${summary.cancelled} avbrutt'),
+          if (summary.cancelling > 0) Text('${summary.cancelling} avbrytes'),
+          if (summary.duplicates > 0) Text('${summary.duplicates} allerede lastet opp'),
         ]),
         if (controller.waitingForNetwork) const MediaWorkspaceNotice('Venter på nettverk. Køen fortsetter automatisk når nettverket er tilgjengelig.'),
-        if (controller.queueRunning || controller.waitingForNetwork || controller.recoveryPending)
-          OutlinedButton.icon(onPressed: controller.pause, icon: const Icon(Icons.pause), label: const Text('Sett hele køen på pause')),
+        if (controller.queueRunning || controller.waitingForNetwork || controller.recoveryPending || (controller.canCancel && controller.hasCancellableJobs))
+          Wrap(spacing: 8, runSpacing: 6, children: [
+            if (controller.queueRunning || controller.waitingForNetwork || controller.recoveryPending)
+              OutlinedButton.icon(onPressed: controller.pause, icon: const Icon(Icons.pause), label: const Text('Pause')),
+            if (controller.canCancel && controller.hasCancellableJobs)
+              OutlinedButton.icon(onPressed: () => confirmMediaCancellation(context, controller),
+                style: OutlinedButton.styleFrom(foregroundColor: Theme.of(context).colorScheme.error),
+                icon: const Icon(Icons.close), label: const Text('Avbryt alle')),
+          ]),
         if (controller.canResumeQueue && !controller.waitingForNetwork && !controller.recoveryPending)
-          FilledButton.icon(onPressed: controller.resumeQueue, icon: const Icon(Icons.play_arrow), label: const Text('Fortsett køen')),
+          FilledButton.icon(onPressed: controller.resumeQueue, icon: const Icon(Icons.play_arrow), label: Text(controller.hasCancellableJobs ? 'Fortsett køen' : 'Prøv opprydding')),
       ],
     )));
   }
@@ -81,6 +115,7 @@ class MediaTransfersScreen extends StatelessWidget {
       final pending = controller.jobs.where((j) => !j.terminal).toList();
       final complete = controller.jobs.where((j) => j.state == 'complete').toList().reversed;
       final cancelled = controller.jobs.where((j) => j.state == 'cancelled').toList().reversed;
+      final duplicates = controller.jobs.where((j) => j.state == 'duplicate').toList().reversed;
       final active = controller.queueRunning && controller.active?.terminal == false ? controller.active : null;
       return MediaWorkspaceLayout(title: 'Overføringer', children: [
         if (controller.summary.total > 0) SharedQueueOverview(controller: controller),
@@ -88,27 +123,20 @@ class MediaTransfersScreen extends StatelessWidget {
         if (controller.message != null) MediaWorkspaceNotice(controller.message!),
         if (!controller.loaded && !controller.busy) OutlinedButton(onPressed: controller.load, child: const Text('Prøv igjen')),
         if (pending.isEmpty) const Card(child: ListTile(leading: Icon(Icons.cloud_upload_outlined), title: Text('Ingen pågående overføringer'))),
-        if (active != null) SharedTransferTile(job: active),
+        if (active != null) SharedTransferTile(job: active, controller: controller),
         if (pending.any((j) => j.id != active?.id)) const SectionTitle('Venter / krever oppfølging'),
-        for (final job in pending.where((j) => j.id != active?.id)) SharedTransferTile(job: job, actions: [
-          if (!controller.busy && controller.loaded) ...[
-            TextButton(onPressed: () => controller.resume(job.id), child: const Text('Fortsett herfra')),
-            TextButton(onPressed: () async {
-              final confirm = await showDialog<bool>(context: context, builder: (context) => AlertDialog(
-                title: const Text('Avbryt overføring?'), content: const Text('En eventuell uferdig serverkopi fjernes. Originalfilen beholdes.'),
-                actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Behold')),
-                  TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Avbryt overføring'))],
-              ));
-              if (confirm == true && context.mounted && controller.isCurrent()) await controller.discard(job.id);
-            }, child: const Text('Avbryt')),
-          ],
+        for (final job in pending.where((j) => j.id != active?.id)) SharedTransferTile(job: job, controller: controller, actions: [
+          if (!controller.busy && controller.loaded)
+            TextButton(onPressed: () => controller.resume(job.id), child: Text(job.cancelRequested ? 'Prøv opprydding' : 'Fortsett herfra')),
         ]),
         const SizedBox(height: 18), const SectionTitle('Fullført'),
         if (complete.isEmpty) const Card(child: ListTile(leading: Icon(Icons.history), title: Text('Ingen fullførte overføringer'))),
         for (final job in complete) SharedTransferTile(job: job),
+        if (duplicates.isNotEmpty) const SectionTitle('Allerede lastet opp'),
+        for (final job in duplicates) SharedTransferTile(job: job),
         if (cancelled.isNotEmpty) const SectionTitle('Avbrutt'),
         for (final job in cancelled) SharedTransferTile(job: job),
-        const MediaWorkspaceNotice('GoVia fortsetter opplasting i bakgrunnen så lenge Android tillater det. Køen gjenopprettes automatisk når GoVia åpnes igjen.'),
+        const MediaWorkspaceNotice('GoVia fortsetter og gjenoppretter opplastingen automatisk så langt Android tillater det.'),
       ]);
     });
   }

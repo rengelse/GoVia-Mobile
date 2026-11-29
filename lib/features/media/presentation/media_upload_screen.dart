@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
@@ -44,9 +47,10 @@ class _MediaUploadWorkspaceState extends State<MediaUploadWorkspace> {
   bool _invalidated = false;
   SharedMediaTransfers? _transfers;
   MediaGallery? _gallery;
+  MediaGallery? _duplicateGallery;
 
   @override
-  void dispose() { _gallery?.api.abort(); super.dispose(); }
+  void dispose() { _gallery?.api.abort(); _duplicateGallery?.api.abort(); super.dispose(); }
 
   @override
   Widget build(BuildContext context) {
@@ -62,6 +66,7 @@ class _MediaUploadWorkspaceState extends State<MediaUploadWorkspace> {
     }
     if (_invalidated) {
       _gallery?.api.abort();
+      _duplicateGallery?.api.abort();
       return const MediaWorkspaceLayout(title: 'Last opp medier', children: [
         MediaWorkspaceNotice('Logg inn og åpne medieopplasting på nytt.'),
       ]);
@@ -72,8 +77,11 @@ class _MediaUploadWorkspaceState extends State<MediaUploadWorkspace> {
     _transfers ??= state.mediaRuntime.controller;
     _gallery ??= MediaGallery(owner: owner, isCurrent: sessionCurrent,
       api: SharedMediaApi(isCurrent: sessionCurrent, token: (refresh) => state.auth.mediaAccessToken(owner, refresh: refresh)));
+    _duplicateGallery ??= MediaGallery(owner: owner, isCurrent: sessionCurrent,
+      api: SharedMediaApi(isCurrent: sessionCurrent, token: (refresh) => state.auth.mediaAccessToken(owner, refresh: refresh)));
     return MediaUploadScreen(
       gallery: _gallery,
+      duplicateGallery: _duplicateGallery,
       participants: (id) => state.trips.where((t) => t.id == id).expand((t) => t.participants).toList(),
       args: widget.args,
       transfers: _transfers,
@@ -88,8 +96,8 @@ class _MediaUploadWorkspaceState extends State<MediaUploadWorkspace> {
 enum _Destination { privateCloud, shared }
 
 class MediaUploadScreen extends StatefulWidget {
-  const MediaUploadScreen({super.key, required this.loadTrips, required this.loadStages, this.args = const MediaUploadArgs(), this.selectionSource, this.isCurrent, this.transfers, this.gallery, this.participants});
-  final MediaGallery? gallery;
+  const MediaUploadScreen({super.key, required this.loadTrips, required this.loadStages, this.args = const MediaUploadArgs(), this.selectionSource, this.isCurrent, this.transfers, this.gallery, this.duplicateGallery, this.participants});
+  final MediaGallery? gallery, duplicateGallery;
   final List<Participant> Function(String)? participants;
   final SharedMediaTransfers? transfers;
   final MediaSelectionSource? selectionSource;
@@ -122,23 +130,85 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> with WidgetsBindi
   SelectedMedia? _preview;
   bool _selecting = false;
   String? _selectionNotice;
+  final Set<String> _duplicates = {};
+  bool _checkingDuplicates = false;
+  String? _duplicateNotice;
+  int _duplicateRequest = 0;
+  List<SelectedMedia> get _uploadCandidates => _selected.where((file) => !_duplicates.contains(file.path)).toList();
+
+  void _resetDuplicates() {
+    _duplicates.clear();
+    _duplicateNotice = null;
+    _duplicateRequest++;
+    _checkingDuplicates = false;
+  }
+
+  /// The registry is read before accepting a batch when online. A missing
+  /// checksum is unknown, never a filename/size-based duplicate. The runtime
+  /// repeats the check on staged bytes before reservation (including offline).
+  Future<void> _refreshDuplicates() async {
+    if (!_current || _tab != 0) return;
+    final gallery = widget.duplicateGallery ?? widget.gallery;
+    final trip = _tripId;
+    final engine = _transfers;
+    final files = List<SelectedMedia>.of(_selected);
+    if (_destination != _Destination.shared || gallery == null || trip == null || engine == null || files.isEmpty) {
+      setState(_resetDuplicates);
+      return;
+    }
+    if (_checkingDuplicates) return;
+    final request = ++_duplicateRequest;
+    setState(() { _checkingDuplicates = true; _duplicates.clear(); _duplicateNotice = null; });
+    bool current() => _current && _duplicateRequest == request && _tripId == trip;
+    try {
+      if (!await engine.networkAllowed(_wifiOnly)) {
+        if (current()) setState(() => _duplicateNotice = 'Duplikatkontroll fortsetter når nettverket er tilgjengelig.');
+        return;
+      }
+      final index = await gallery.duplicateIndex(trip, local: engine.confirmedFingerprints);
+      if (!current()) return;
+      final matches = <String>{};
+      var unknown = false;
+      for (final file in files) {
+        if (!current()) return;
+        if (index.hasUnknownSize(file.bytes)) unknown = true;
+        if (!index.hasKnownSize(file.bytes)) continue;
+        try {
+          final digest = await sha256.bind(File(file.path).openRead().map((bytes) {
+            if (!current()) throw StateError('Kontrollen er avsluttet.');
+            return bytes;
+          })).first;
+          if (index.contains(file.bytes, digest.toString())) matches.add(file.path);
+        } on FileSystemException { unknown = true; }
+      }
+      if (current()) setState(() {
+        _duplicates.addAll(matches);
+        _duplicateNotice = unknown ? 'Noen eksisterende filer mangler kontrollsum. Disse kan ikke kontrolleres sikkert.' : null;
+      });
+    } catch (_) {
+      if (current()) setState(() => _duplicateNotice = 'Duplikatkontroll ikke tilgjengelig. Prøver igjen før overføring.');
+    } finally {
+      if (current()) setState(() => _checkingDuplicates = false);
+    }
+  }
 
   SharedMediaTransfers? get _transfers => widget.transfers;
   bool get _busy => _transfers?.busy == true;
   StreamSubscription<List<ConnectivityResult>>? _networkChanges;
-  bool get _locked => _selecting || _busy;
+  bool get _locked => _selecting || _busy || _checkingDuplicates;
   bool get _canUpload => _current && !_locked && _transfers?.loaded == true &&
-      _destination == _Destination.shared && _selected.isNotEmpty && _tripId != null &&
+      _destination == _Destination.shared && _uploadCandidates.isNotEmpty && _tripId != null &&
       !_loadingTrips && !_tripError && !_loadingStages && !_stageError && !_missingContext;
 
   Future<void> _startUpload() async {
     if (!_canUpload) return;
     final trip = _trips.firstWhere((t) => t.id == _tripId);
-    final files = List<SelectedMedia>.of(_selected);
+    final files = _uploadCandidates;
     setState(() => _preview = null);
-    final accepted = await _transfers!.start(files, tripId: trip.id, tripName: trip.name,
-      stageId: _stageId, wifiOnly: _wifiOnly);
-    if (_current && accepted) setState(() { _selected.clear(); _selectionNotice = null; });
+    await _transfers!.start(files, tripId: trip.id, tripName: trip.name,
+      stageId: _stageId, wifiOnly: _wifiOnly, onAccepted: () {
+        if (_current) setState(() { _selected.clear(); _selectionNotice = null; _resetDuplicates(); });
+      });
   }
 
   void _transferChanged() { if (_current) setState(() {}); }
@@ -150,6 +220,7 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> with WidgetsBindi
 
   @override
   void dispose() {
+    _duplicateRequest++;
     WidgetsBinding.instance.removeObserver(this);
     unawaited(_networkChanges?.cancel());
     _transfers?.removeListener(_transferChanged);
@@ -207,7 +278,10 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> with WidgetsBindi
     } catch (_) {
       if (_current) setState(() => _selectionNotice = 'Kunne ikke velge medier. Kontroller tilgang til kamera eller galleri.');
     } finally {
-      if (_current) setState(() => _selecting = false);
+      if (_current) {
+        setState(() => _selecting = false);
+        unawaited(_refreshDuplicates());
+      }
     }
   }
 
@@ -215,12 +289,14 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> with WidgetsBindi
     if (!_current || _locked) return;
     setState(() {
       _selected.remove(media);
+      _duplicates.remove(media.path);
       if (_preview == media) _preview = null;
+      if (_selected.isEmpty) _resetDuplicates();
     });
   }
 
   void _openWorkspace(String route) {
-    if (!_current || _selecting || (_busy && route != AppRoutes.mediaTransfers)) return;
+    if (!_current || _selecting || _checkingDuplicates || (_busy && route != AppRoutes.mediaTransfers)) return;
     setState(() => _preview = null);
     if (route == AppRoutes.mediaTransfers && _transfers != null) {
       Navigator.pushNamed(context, route, arguments: _transfers);
@@ -264,6 +340,7 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> with WidgetsBindi
     final request = ++_tripRequest;
     ++_stageRequest;
     setState(() {
+      _resetDuplicates();
       _loadingTrips = true;
       _tripError = false;
       _trips = const [];
@@ -294,6 +371,7 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> with WidgetsBindi
   Future<void> _selectTrip(String? id, {String? initialStage}) async {
     final request = ++_stageRequest;
     setState(() {
+      _resetDuplicates();
       _tripId = id;
       _stageId = null;
       _stages = const [];
@@ -311,6 +389,7 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> with WidgetsBindi
         _stageId = stages.any((stage) => stage.id == initialStage) ? initialStage : null;
         _missingContext = initialStage != null && _stageId == null;
       });
+      unawaited(_refreshDuplicates());
     } catch (_) {
       if (!_current || request != _stageRequest || _tripId != id) return;
       setState(() { _loadingStages = false; _stageError = true; });
@@ -323,7 +402,10 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> with WidgetsBindi
     final gallery = widget.gallery;
     final tabs = gallery == null ? null : Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: Row(children: [
       for (final (index, label) in ['Last opp', 'Mine opplastinger', 'Delte medier'].indexed)
-        Expanded(child: Semantics(selected: _tab == index, child: TextButton(onPressed: _selecting ? null : () => setState(() { _tab = index; _preview = null; }),
+        Expanded(child: Semantics(selected: _tab == index, child: TextButton(onPressed: _selecting || _checkingDuplicates ? null : () {
+            setState(() { _tab = index; _preview = null; });
+            if (index == 0) unawaited(_refreshDuplicates());
+          },
           style: TextButton.styleFrom(foregroundColor: _tab == index ? colors.primary : colors.onSurfaceVariant),
           child: Column(mainAxisSize: MainAxisSize.min, children: [Text(label, textAlign: TextAlign.center), const SizedBox(height: 5),
             Container(height: 3, color: _tab == index ? colors.primary : Colors.transparent)])))),
@@ -335,10 +417,37 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> with WidgetsBindi
         loadTrips: widget.loadTrips, loadStages: widget.loadStages, participants: widget.participants ?? (_) => const [],
         initialTrip: _tab == 1 ? null : (_tripId ?? widget.args.tripId), initialStage: _tab == 1 ? null : (_stageId ?? widget.args.stageId)), children: const []);
     }
-    return MediaWorkspaceLayout(title: gallery == null ? 'Last opp medier' : 'Medier', header: tabs, actions: [
+    return MediaWorkspaceLayout(key: ValueKey('upload-${_transfers?.queueRunning == true}'), title: gallery == null ? 'Last opp medier' : 'Medier', header: tabs, actions: [
       IconButton(tooltip: 'Overføringer', icon: const Icon(Icons.history),
-        onPressed: _selecting ? null : () => _openWorkspace(AppRoutes.mediaTransfers)),
+        onPressed: _selecting || _checkingDuplicates ? null : () => _openWorkspace(AppRoutes.mediaTransfers)),
     ], children: [
+      if (_transfers?.queueRunning == true) ...[
+        const SectionTitle('Opplasting pågår'),
+        SharedQueueOverview(controller: _transfers!),
+        for (final job in _transfers!.summaryJobs) SharedTransferTile(job: job, controller: _transfers),
+        if (_transfers!.message != null) MediaWorkspaceNotice(_transfers!.message!),
+        const MediaWorkspaceNotice('Du kan forlate siden. GoVia fortsetter opplastingen i bakgrunnen så langt Android tillater det.'),
+      ] else ...[
+      if (_transfers != null && _transfers!.jobs.any((job) => !job.terminal)) ...[
+        const SectionTitle('Overføringer'),
+        SharedQueueOverview(controller: _transfers!),
+        for (final job in _transfers!.summaryJobs.where((job) => !job.terminal)) SharedTransferTile(job: job, controller: _transfers),
+        const SizedBox(height: 12),
+      ],
+      const SectionTitle('Destinasjon'),
+      Card(child: Padding(padding: const EdgeInsets.all(10), child: Wrap(spacing: 8, runSpacing: 4, children: [
+        _destinationChoice(_Destination.shared, Icons.group_outlined, 'Del med tur'),
+        _destinationChoice(_Destination.privateCloud, Icons.cloud_outlined, 'Privat skylagring'),
+      ]))),
+      if (_destination == _Destination.shared) _sharedOptions() else Card(child: Padding(
+        padding: const EdgeInsets.all(14), child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          const ListTile(contentPadding: EdgeInsets.zero, leading: Icon(Icons.cloud_outlined), title: Text('Personlig skykonto'), subtitle: Text('Ingen konto tilgjengelig')),
+          const Divider(),
+          const ListTile(contentPadding: EdgeInsets.zero, leading: Icon(Icons.folder_outlined), title: Text('Målmappe'), subtitle: Text('Velges etter tilkobling')),
+          OutlinedButton.icon(onPressed: _locked ? null : () => _openWorkspace(AppRoutes.mediaCloudAccounts), icon: const Icon(Icons.settings_outlined), label: const Text('Skykontoer')),
+        ]),
+      )),
+      const SizedBox(height: 10),
       const SectionTitle('Velg medier'),
       Card(child: Padding(padding: const EdgeInsets.all(14), child: Column(children: [
         Row(children: [
@@ -349,58 +458,50 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> with WidgetsBindi
         const SizedBox(height: 12),
         Row(children: [
           Expanded(child: Text(_selectionSummary)),
-          TextButton(onPressed: _locked || _selected.isEmpty ? null : () => setState(() { _selected.clear(); _preview = null; _selectionNotice = null; }), child: const Text('Fjern alle')),
+          TextButton(onPressed: _locked || _selected.isEmpty ? null : () => setState(() { _selected.clear(); _preview = null; _selectionNotice = null; _resetDuplicates(); }), child: const Text('Fjern alle')),
         ]),
-        if (_selecting) const LinearProgressIndicator(),
+        if (_selecting || _checkingDuplicates) const LinearProgressIndicator(),
+        if (_checkingDuplicates) const MediaWorkspaceNotice('Kontrollerer allerede opplastede filer …'),
+        if (_duplicateNotice != null) MediaWorkspaceNotice(_duplicateNotice!),
+        if (_selected.isNotEmpty && _tripId != null && (_duplicates.isNotEmpty || _duplicateNotice != null))
+          TextButton(onPressed: _locked ? null : _refreshDuplicates, child: const Text('Kontroller på nytt')),
         if (_selectionNotice?.isNotEmpty == true) MediaWorkspaceNotice(_selectionNotice!),
-        if (_selected.isNotEmpty) ...[
-          LayoutBuilder(builder: (context, constraints) => SizedBox(height: 126, child: ListView.separated(
-            scrollDirection: Axis.horizontal, itemCount: _selected.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 8),
-            itemBuilder: (context, index) {
-              final media = _selected[index];
-              return SizedBox(width: ((constraints.maxWidth - 16) / 3).clamp(76.0, 140.0).toDouble(), child: SelectedMediaTile(
-                key: ValueKey(media.path), media: media, source: _selectionSource,
-                onPreview: _locked ? null : () => setState(() => _preview = media), onRemove: _locked ? null : () => _remove(media),
-              ));
-            },
-          ))),
-          if (_preview != null) ...[
-            const Divider(),
-            SelectedMediaPreview(key: ValueKey(_preview!.path), media: _preview!, onClose: () => setState(() => _preview = null)),
-          ],
-        ] else if (!_selecting) const MediaWorkspaceNotice('Velg bilder og videoer fra telefonen.'),
+        if (_selected.isEmpty && !_selecting) const MediaWorkspaceNotice('Velg bilder og videoer fra telefonen.'),
       ]))),
-      const SizedBox(height: 18),
-      const SectionTitle('Lagringssted'),
-      _destinationCard(context, _Destination.privateCloud, Icons.cloud_outlined, 'Privat skylagring', 'Kun tilgjengelig for deg'),
-      const SizedBox(height: 10),
-      _destinationCard(context, _Destination.shared, Icons.group_outlined, 'Del med tur', 'GoVias felleslagring'),
-      const SizedBox(height: 12),
-      if (_destination == _Destination.shared) _sharedOptions() else Card(child: Padding(
-        padding: const EdgeInsets.all(14), child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          const ListTile(contentPadding: EdgeInsets.zero, leading: Icon(Icons.cloud_outlined), title: Text('Personlig skykonto'), subtitle: Text('Ingen konto tilgjengelig')),
-          const Divider(),
-          const ListTile(contentPadding: EdgeInsets.zero, leading: Icon(Icons.folder_outlined), title: Text('Målmappe'), subtitle: Text('Velges etter tilkobling')),
-          OutlinedButton.icon(onPressed: _locked ? null : () => _openWorkspace(AppRoutes.mediaCloudAccounts), icon: const Icon(Icons.settings_outlined), label: const Text('Skykontoer')),
-        ]),
-      )),
+      for (final media in _selected)
+        Card(key: ValueKey(media.path), child: Padding(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6), child:
+          SelectedMediaTile(key: ValueKey(media.path), media: media, source: _selectionSource,
+            duplicate: _duplicates.contains(media.path),
+            onPreview: _locked ? null : () => setState(() => _preview = media),
+            onRemove: _locked ? null : () => _remove(media)))),
+      if (_preview != null)
+        Card(child: Padding(padding: const EdgeInsets.all(12), child: SelectedMediaPreview(
+          key: ValueKey(_preview!.path), media: _preview!, onClose: () => setState(() => _preview = null)))),
       const SizedBox(height: 12),
       SwitchListTile(contentPadding: EdgeInsets.zero, secondary: Icon(Icons.wifi, color: colors.primary),
-        title: const Text('Last kun opp via Wi-Fi'), value: _wifiOnly, onChanged: _locked ? null : (value) => setState(() => _wifiOnly = value)),
+        title: const Text('Last kun opp via Wi-Fi'), value: _wifiOnly, onChanged: _locked ? null : (value) {
+          setState(() => _wifiOnly = value);
+          unawaited(_refreshDuplicates());
+        }),
       const SizedBox(height: 10),
       if (_destination == _Destination.shared && _transfers != null) ...[
         if (_transfers!.quotaKnown) Text(_transfers!.availableBytes == null ? 'Ingen fast kvotegrense rapportert' : 'Ledig lagring: ${mediaSize(_transfers!.availableBytes!)}'),
-        if (!_busy) TextButton(onPressed: () => _transfers!.refreshQuota(_wifiOnly), child: const Text('Kontroller lagringskvote')),
-        if (!_transfers!.loaded && !_busy) TextButton(onPressed: _transfers!.load, child: const Text('Last overføringer på nytt')),
-        if (_transfers!.summary.total > 0) SharedQueueOverview(controller: _transfers!),
-        if (_transfers!.active != null && _busy) SharedTransferTile(job: _transfers!.active!),
+        if (!_busy) TextButton(onPressed: _locked ? null : () => _transfers!.refreshQuota(_wifiOnly), child: const Text('Kontroller lagringskvote')),
+        if (!_transfers!.loaded && !_busy) TextButton(onPressed: _locked ? null : _transfers!.load, child: const Text('Last overføringer på nytt')),
         if (_transfers!.message != null) MediaWorkspaceNotice(_transfers!.message!),
         if (_transfers!.jobs.isNotEmpty) OutlinedButton.icon(onPressed: () => _openWorkspace(AppRoutes.mediaTransfers), icon: const Icon(Icons.history), label: const Text('Se overføringer')),
       ],
-      FilledButton.icon(onPressed: _canUpload ? _startUpload : null, icon: const Icon(Icons.upload), label: const Text('Start opplasting')),
+      if (_destination == _Destination.shared && _selected.isNotEmpty && _transfers != null)
+        Card(child: Padding(padding: const EdgeInsets.all(12), child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Text('${_uploadCandidates.length} filer til opplasting · ${mediaSize(_uploadCandidates.fold<int>(0, (sum, file) => sum + file.bytes))}'),
+          if (_duplicates.isNotEmpty) Text('${_duplicates.length} allerede lastet opp – utelatt'),
+        ]))),
+      if (_busy) const MediaWorkspaceNotice('Klargjør overføringer …'),
+      FilledButton.icon(onPressed: _canUpload ? _startUpload : null, icon: const Icon(Icons.upload),
+        label: Text(_transfers != null && _selected.isNotEmpty ? (_uploadCandidates.isEmpty ? 'Ingen nye filer' : 'Last opp ${_uploadCandidates.length} ${_uploadCandidates.length == 1 ? 'fil' : 'filer'}') : 'Start opplasting')),
       if (_destination == _Destination.privateCloud) const MediaWorkspaceNotice('Privat skyopplasting kommer i en senere versjon.')
-      else const MediaWorkspaceNotice('Filene lagres i overføringskøen før opplasting. Køen kan fortsette i bakgrunnen så lenge systemet tillater det. Åpne Overføringer for å fortsette etter omstart.'),
+      else const MediaWorkspaceNotice('GoVia lagrer køen lokalt og fortsetter opplastingen automatisk så langt Android tillater det.'),
+      ],
     ]);
   }
 
@@ -411,21 +512,15 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> with WidgetsBindi
     child: Column(mainAxisSize: MainAxisSize.min, children: [Icon(icon, size: 28), const SizedBox(height: 8), Text(label)]),
   );
 
-  Widget _destinationCard(BuildContext context, _Destination value, IconData icon, String title, String subtitle) {
-    final colors = Theme.of(context).colorScheme;
-    final selected = _destination == value;
-    return Card(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18),
-        side: BorderSide(color: selected ? colors.primary : Theme.of(context).dividerColor)),
-      clipBehavior: Clip.antiAlias,
-      child: Semantics(selected: selected, child: ListTile(
-        key: ValueKey(value.name),
-        leading: Icon(icon, color: colors.primary), title: Text(title), subtitle: Text(subtitle),
-        trailing: Icon(selected ? Icons.radio_button_checked : Icons.radio_button_off, color: selected ? colors.primary : colors.onSurfaceVariant),
-        onTap: _locked ? null : () => setState(() => _destination = value),
-      )),
-    );
-  }
+  Widget _destinationChoice(_Destination value, IconData icon, String label) => ChoiceChip(
+    key: ValueKey(value.name), avatar: Icon(icon, size: 18), label: Text(label),
+    selected: _destination == value,
+    onSelected: _locked ? null : (selected) {
+      if (!selected) return;
+      setState(() { _destination = value; _resetDuplicates(); });
+      unawaited(_refreshDuplicates());
+    },
+  );
 
   Widget _sharedOptions() => Card(child: Padding(
     padding: const EdgeInsets.all(14), child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [

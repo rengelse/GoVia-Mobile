@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:http/http.dart' as http;
@@ -10,11 +11,38 @@ import 'shared_media_api.dart';
 
 final _idPattern = RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$', caseSensitive: false);
 
+String? _verifiedSha256(Object? value) {
+  if (value is! String || !RegExp(r'^[a-fA-F0-9]{64}$').hasMatch(value)) {
+    return null;
+  }
+  return value.toLowerCase();
+}
+
+/// Only exact, server-ready content fingerprints are considered duplicates.
+/// Older server registries may omit sha256; size alone is never a match.
+class TripMediaDuplicateIndex {
+  final Map<int, Set<String>> _known = {};
+  final Set<int> _unknownSizes = {};
+
+  void add(int bytes, String digest) {
+    final verified = _verifiedSha256(digest);
+    if (bytes > 0 && verified != null) {
+      (_known[bytes] ??= <String>{}).add(verified);
+    }
+  }
+
+  void addUnknown(int bytes) => _unknownSizes.add(bytes);
+  bool hasKnownSize(int bytes) => _known.containsKey(bytes);
+  bool hasUnknownSize(int bytes) => _unknownSizes.contains(bytes);
+  bool contains(int bytes, String digest) => _known[bytes]?.contains(digest.toLowerCase()) == true;
+}
+
 class GalleryAsset {
   GalleryAsset.fromJson(Map<String, dynamic> row)
       : id = row['id'] as String, owner = row['owner_id'] as String,
         name = row['original_name'] as String, mime = row['mime_type'] as String,
         video = row['media_type'] == 'video', bytes = row['size_bytes'] as int,
+        sha256 = _verifiedSha256(row['sha256']),
         provider = row['storage_provider'] as String, bucket = row['storage_bucket'] as String,
         path = row['storage_path'] as String, tripId = row['tripId'] as String?,
         stageId = row['stageId'] as String?, date = DateTime.tryParse('${row['ready_at'] ?? row['created_at']}') {
@@ -27,7 +55,7 @@ class GalleryAsset {
     }
   }
   final String id, owner, name, mime, provider, bucket, path;
-  final String? tripId, stageId;
+  final String? tripId, stageId, sha256;
   final bool video;
   final int bytes;
   final DateTime? date;
@@ -85,6 +113,42 @@ class MediaGallery {
       throw const FormatException('Ugyldig medietilknytning.');
     }
     return result;
+  }
+
+  /// Page the actual trip registry, including other clients and all stages.
+  /// Previously verified local hashes are usable only when that exact ready
+  /// asset is still in the registry. Do not use stale upload history alone.
+  Future<TripMediaDuplicateIndex> duplicateIndex(String trip, {Map<String, ({int bytes, String digest})> local = const {}}) {
+    var stopped = false;
+    Future<TripMediaDuplicateIndex> scan() async {
+      final result = TripMediaDuplicateIndex();
+      final seen = <String>{};
+      var offset = 0;
+      while (true) {
+        if (stopped) throw TimeoutException('Duplikatkontrollen er avsluttet.');
+        final currentPage = await page(own: false, trip: trip, offset: offset);
+        if (stopped) throw TimeoutException('Duplikatkontrollen er avsluttet.');
+        for (final asset in currentPage.assets) {
+          if (!seen.add(asset.id)) {
+            throw const FormatException('Medieregisteret ble endret under kontrollen.');
+          }
+          final previous = asset.owner == owner ? local[asset.id] : null;
+          final digest = asset.sha256 ?? (previous?.bytes == asset.bytes ? previous?.digest : null);
+          if (digest == null) {
+            result.addUnknown(asset.bytes);
+          } else {
+            result.add(asset.bytes, digest);
+          }
+        }
+        if (!currentPage.hasMore) return result;
+        offset = currentPage.nextOffset;
+      }
+    }
+    return scan().timeout(const Duration(seconds: 20), onTimeout: () {
+      stopped = true;
+      api.abort();
+      throw TimeoutException('Duplikatkontroll tok for lang tid.');
+    });
   }
 
   static Uri trustedStorageUrl(String value) {

@@ -112,4 +112,44 @@ void main() {
     pending.complete(ok(page(row())));
     await expectation;
   });
+  test('duplicate index pages the trip and uses exact known fingerprints, not filenames', () async {
+    const otherId = '12345678-1234-4234-8234-123456789abd';
+    const unknownId = '12345678-1234-4234-8234-123456789abe';
+    final firstHash = List.filled(64, 'a').join();
+    final otherHash = List.filled(64, 'b').join();
+    final staleHash = List.filled(64, 'c').join();
+    final offsets = <String>[];
+    final service = gallery((request) async {
+      expect(request.url.path, '/api/v1/media/trips/trip-a/assets');
+      expect(request.url.queryParameters['stage'], 'all');
+      final offset = request.url.queryParameters['offset']!;
+      offsets.add(offset);
+      return switch (offset) {
+        '0' => ok(page(row(trip: 'trip-a'), total: 3)),
+        '1' => ok(page({...row(owner: 'desktop-user', trip: 'trip-a'), 'id': otherId, 'storage_path': 'assets/$otherId/original', 'sha256': otherHash}, offset: 1, total: 3)),
+        '2' => ok(page({...row(owner: 'desktop-user', trip: 'trip-a'), 'id': unknownId, 'storage_path': 'assets/$unknownId/original', 'sha256': 'unverified'}, offset: 2, total: 3)),
+        _ => throw StateError('Unexpected offset'),
+      };
+    });
+    final result = await service.duplicateIndex('trip-a', local: {
+      id: (bytes: 100, digest: firstHash),
+      'not-in-registry': (bytes: 100, digest: staleHash),
+      unknownId: (bytes: 100, digest: staleHash),
+    });
+    expect(offsets, ['0', '1', '2']);
+    expect(result.contains(100, firstHash), isTrue);
+    expect(result.contains(100, otherHash), isTrue);
+    expect(result.contains(101, firstHash), isFalse);
+    expect(result.contains(100, staleHash), isFalse);
+    expect(result.hasUnknownSize(100), isTrue);
+  });
+
+  test('removed asset cannot be treated as duplicate based only on local history', () async {
+    final service = gallery((_) async => ok({'assets': [], 'total': 0, 'photos': 0, 'videos': 0, 'offset': 0}));
+    final hash = List.filled(64, 'a').join();
+    final result = await service.duplicateIndex('trip-a', local: {id: (bytes: 100, digest: hash)});
+    expect(result.contains(100, hash), isFalse);
+    expect(result.hasKnownSize(100), isFalse);
+  });
+
 }

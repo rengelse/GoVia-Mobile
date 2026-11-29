@@ -12,6 +12,7 @@ import 'package:http/http.dart' as http;
 import '../../../core/network/api_client.dart';
 import '../../../core/network/media_backend_contract.dart';
 import 'media_selection.dart';
+import 'media_gallery.dart';
 import 'shared_media_api.dart';
 
 final _uuidPattern = RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$', caseSensitive: false);
@@ -40,16 +41,17 @@ class SharedTransfer {
   bool reserveAttempted = false;
   bool staged = false;
   bool autoContinue = false;
+  bool cancelRequested = false;
   int offset = 0;
   String state = 'queued';
   String? notice;
-  bool get terminal => state == 'complete' || state == 'cancelled';
+  bool get terminal => state == 'complete' || state == 'cancelled' || state == 'duplicate';
   Map<String, dynamic> get draft => {'filename': name, 'mimeType': mime, 'sourceKind': 'mobile',
     'tripId': tripId, 'stageId': stageId, 'expectedBytes': bytes, 'resumable': true, 'requestId': id};
   Map<String, dynamic> toJson() => {'id': id, 'path': path, 'name': name, 'bytes': bytes, 'mime': mime,
     'tripId': tripId, 'tripName': tripName, 'stageId': stageId, 'wifiOnly': wifiOnly,
     'assetId': assetId, 'digest': digest, 'reserveAttempted': reserveAttempted,
-    'offset': offset, 'state': state, 'notice': notice, 'batchId': batchId, 'staged': staged, 'autoContinue': autoContinue};
+    'offset': offset, 'state': state, 'notice': notice, 'batchId': batchId, 'staged': staged, 'autoContinue': autoContinue, 'cancelRequested': cancelRequested};
   factory SharedTransfer.fromJson(Map<String, dynamic> j) {
     final job = SharedTransfer(id: j['id'] as String, path: j['path'] as String, name: j['name'] as String,
       bytes: j['bytes'] as int, mime: j['mime'] as String, tripId: j['tripId'] as String,
@@ -59,6 +61,7 @@ class SharedTransfer {
     job.reserveAttempted = j['reserveAttempted'] as bool;
     job.staged = j['staged'] as bool? ?? false;
     job.autoContinue = j['autoContinue'] as bool? ?? false;
+    job.cancelRequested = j['cancelRequested'] as bool? ?? false;
     job.offset = j['offset'] as int;
     job.state = j['state'] as String;
     job.notice = j['notice'] as String?;
@@ -67,7 +70,7 @@ class SharedTransfer {
         (job.digest != null && !RegExp(r'^[a-f0-9]{64}$').hasMatch(job.digest!)) ||
         (job.reserveAttempted && job.digest == null) ||
         (job.assetId != null && !job.reserveAttempted) ||
-        !const {'queued', 'paused', 'failed', 'complete', 'cancelled', 'sending', 'verifying', 'preparing'}.contains(job.state)) {
+        !const {'queued', 'paused', 'failed', 'complete', 'cancelled', 'duplicate', 'sending', 'verifying', 'preparing'}.contains(job.state)) {
       throw const FormatException('Ugyldig overføringsjournal.');
     }
     if (const {'sending', 'verifying', 'preparing'}.contains(job.state)) job.state = 'paused';
@@ -81,10 +84,15 @@ class SharedQueueSummary {
     for (final job in jobs) {
       total++;
       totalBytes += job.bytes;
-      if (job.state != 'cancelled') confirmedBytes += job.offset;
+      if (job.state != 'cancelled' && job.state != 'duplicate' && !job.cancelRequested) confirmedBytes += job.offset;
+      if (job.cancelRequested) {
+        cancelling++;
+        continue;
+      }
       switch (job.state) {
         case 'complete': completed++;
         case 'cancelled': cancelled++;
+        case 'duplicate': duplicates++;
         case 'failed': failed++;
         case 'paused': paused++;
         case 'sending' || 'preparing' || 'verifying': running++;
@@ -93,11 +101,11 @@ class SharedQueueSummary {
     }
   }
   int total = 0, totalBytes = 0, confirmedBytes = 0, completed = 0,
-      cancelled = 0, failed = 0, paused = 0, running = 0, waiting = 0;
+      cancelled = 0, duplicates = 0, cancelling = 0, failed = 0, paused = 0, running = 0, waiting = 0;
   double get fraction => totalBytes == 0 ? 0.0 : confirmedBytes / totalBytes;
 }
 
-enum _QueueOutcome { completed, skipped, blocked }
+enum _QueueOutcome { completed, skipped, blocked, cancelRequested }
 
 /// Account-bound journal and durable source copies. The existing controller can
 /// continue while the OS schedules this Dart isolate; runtime owns native service.
@@ -105,9 +113,21 @@ enum _QueueOutcome { completed, skipped, blocked }
 class SharedMediaTransfers extends ChangeNotifier {
   SharedMediaTransfers({required this.owner, required this.api, required this.isCurrent,
     required this.networkAllowed, Future<Directory> Function()? directory,
-    Future<void> Function(Duration)? delay, this.automaticRecovery = false}) : _directory = directory ?? getApplicationSupportDirectory,
+    Future<void> Function(Duration)? delay, this.automaticRecovery = false, this.loadDuplicateIndex}) : _directory = directory ?? getApplicationSupportDirectory,
       _delay = delay ?? ((duration) => Future<void>.delayed(duration));
   final bool automaticRecovery;
+  /// Re-read once per trip and drain, never once per chunk or file.
+  final Future<TripMediaDuplicateIndex> Function(String trip, Map<String, ({int bytes, String digest})> local)? loadDuplicateIndex;
+  final Map<String, TripMediaDuplicateIndex> _duplicateIndexes = {};
+  Map<String, ({int bytes, String digest})> get confirmedFingerprints => {
+    for (final job in _jobs)
+      if (job.state == 'complete' && job.assetId != null && job.digest != null)
+        job.assetId!: (bytes: job.bytes, digest: job.digest!),
+  };
+  bool _cleaningCancellation = false;
+  Future<void> _saveTail = Future<void>.value();
+  bool get canCancel => _current && loaded && (!busy || _processingQueue);
+  bool get hasCancellableJobs => _jobs.any((j) => !j.terminal && !j.cancelRequested);
   Timer? _retryTimer;
   int _retryCount = 0;
   final String owner;
@@ -129,11 +149,12 @@ class SharedMediaTransfers extends ChangeNotifier {
   bool get recoveryPending => _retryTimer != null;
   bool get automaticPending => !_paused && _jobs.any((j) => !j.terminal && j.autoContinue);
   bool get canResumeQueue => loaded && !busy && _jobs.any((j) => j.state == 'queued' || j.state == 'paused' || j.state == 'failed');
-  SharedQueueSummary get summary {
+  List<SharedTransfer> get summaryJobs {
     final ids = {..._focusBatches, ..._jobs.where((j) => !j.terminal).map((j) => j.batchId)};
     if (ids.isEmpty && _jobs.isNotEmpty) ids.add(_jobs.last.batchId);
-    return SharedQueueSummary(_jobs.where((j) => ids.contains(j.batchId)));
+    return List.unmodifiable(_jobs.where((j) => ids.contains(j.batchId)));
   }
+  SharedQueueSummary get summary => SharedQueueSummary(summaryJobs);
   String? message;
   int? availableBytes;
   bool quotaKnown = false;
@@ -151,6 +172,7 @@ class SharedMediaTransfers extends ChangeNotifier {
   void _emit() { if (_current) notifyListeners(); }
   void _check() {
     if (!_current) throw ApiException('Brukerøkten er endret.', code: 'session_changed');
+    if (!_cleaningCancellation && active?.cancelRequested == true) throw const _CancellationRequested();
     if (_paused) throw const _TransferPaused('Overføringen er satt på pause.');
     if (_networkInterrupted) throw const _NetworkPaused('Venter på nettverk.');
   }
@@ -287,6 +309,7 @@ class SharedMediaTransfers extends ChangeNotifier {
   }
 
   Future<void> _read() async {
+    await _saveTail;
     if (!_current) throw StateError('Økten er endret.');
     final root = await _directory();
     final key = sha256.convert(utf8.encode(owner)).toString();
@@ -317,7 +340,14 @@ class SharedMediaTransfers extends ChangeNotifier {
     }
     loaded = true;
   }
-  Future<void> _save() async {
+  Future<void> _save() {
+    // A cancel tap can arrive during an acknowledgement write. Serialize the
+    // atomic journal replacements and never let an older snapshot overwrite it.
+    final write = _saveTail.then((_) => _writeJournal());
+    _saveTail = write.then<void>((_) {}, onError: (Object error, StackTrace stack) {});
+    return write;
+  }
+  Future<void> _writeJournal() async {
     // Save only the original owner's journal, including acknowledgement received
     // immediately before logout. No auth token or provider credentials stored.
     final target = _journal!;
@@ -386,7 +416,7 @@ class SharedMediaTransfers extends ChangeNotifier {
   /// Returns true only after the batch identity has been persisted. A later
   /// failed or paused job stays in the journal rather than becoming a new upload.
   Future<bool> start(List<SelectedMedia> files, {required String tripId, required String tripName,
-      String? stageId, required bool wifiOnly}) async {
+      String? stageId, required bool wifiOnly, void Function()? onAccepted}) async {
     var accepted = false;
     await _run(() async {
       if (tripId.trim().isEmpty || files.isEmpty) throw StateError('Velg tur og medier.');
@@ -437,9 +467,11 @@ class SharedMediaTransfers extends ChangeNotifier {
       accepted = true;
       _focusBatches..clear()..add(batchId);
       _emit();
+      onAccepted?.call();
       await _drain(batch.where((job) => job.state == 'queued').toList());
       final count = batch.where((job) => job.state == 'complete').length;
-      final result = '$count av ${batch.length} nye filer fullført.';
+      final duplicates = batch.where((job) => job.state == 'duplicate').length;
+      final result = '$count av ${batch.length} valgte filer fullført.${duplicates == 0 ? '' : ' $duplicates allerede lastet opp.'}';
       final skipped = ignored == 0 ? '' : ' $ignored filer var allerede i kø eller ugyldige.';
       message = '$result$skipped${message == null ? '' : ' $message'}';
       _emit();
@@ -452,13 +484,27 @@ class SharedMediaTransfers extends ChangeNotifier {
 
   Future<void> _drain(List<SharedTransfer> pending) async {
     _processingQueue = true;
+    _duplicateIndexes.clear();
+    final cancellationAttempted = <String>{};
     _networkWaitId = null;
     _focusBatches.addAll(pending.map((j) => j.batchId));
     for (final job in pending) {
       if (job.terminal) continue;
       if (!_current || _paused) break;
-      final outcome = await _execute(job);
-      if (outcome == _QueueOutcome.blocked) break;
+      final outcome = job.cancelRequested ? _QueueOutcome.cancelRequested : await _execute(job);
+      if (job.cancelRequested && !job.terminal && _current && !_paused && loaded) {
+        cancellationAttempted.add(job.id);
+        final cancelled = await _cancelJob(job);
+        if (cancelled == _QueueOutcome.blocked || !loaded) break;
+        continue;
+      }
+      if (!loaded || outcome == _QueueOutcome.blocked || _paused) break;
+    }
+    // A cancellation can target another batch or an earlier failed file.
+    final remainingCancellations = _jobs.where((j) => j.cancelRequested && !j.terminal && !cancellationAttempted.contains(j.id)).toList();
+    for (final job in remainingCancellations) {
+      if (!_current || _paused || !loaded) break;
+      await _cancelJob(job);
     }
     active = null;
     _processingQueue = false;
@@ -485,26 +531,95 @@ class SharedMediaTransfers extends ChangeNotifier {
     await _drain(pending);
   });
 
-  Future<void> discard(String id) => _run(() async {
-    final job = _jobs.firstWhere((j) => j.id == id);
-    if (job.terminal) return;
+  Future<void> discard(String id) => _requestCancellation({id});
+  Future<void> discardAll() => _requestCancellation(_jobs.where((j) => !j.terminal).map((j) => j.id).toSet());
+
+  Future<void> _requestCancellation(Set<String> ids) async {
+    if (!canCancel || ids.isEmpty) return;
+    Future<List<SharedTransfer>> mark() async {
+      final selected = _jobs.where((j) => ids.contains(j.id) && !j.terminal).toList();
+      for (final job in selected) {
+        job.cancelRequested = true;
+        job.autoContinue = true;
+        job.notice = 'Avbryter – avventer bekreftet opprydding.';
+      }
+      await _save();
+      _emit();
+      return selected;
+    }
+    if (busy) {
+      try {
+        final selected = await mark();
+        if (!_cleaningCancellation && selected.contains(active) && active?.cancelRequested == true) {
+          api.abort();
+        }
+      } catch (_) {
+        message = 'Kunne ikke lagre avbruddet. Kontroller overføringen.';
+        _emit();
+      }
+      return;
+    }
+    await _run(() async {
+      final selected = await mark();
+      for (final job in selected) {
+        if (!_current || _paused || !loaded) break;
+        await _cancelJob(job);
+      }
+    });
+  }
+
+  Future<_QueueOutcome> _cancelJob(SharedTransfer job) async {
     active = job;
-    if (job.assetId == null && job.reserveAttempted) {
-      throw const _TransferPaused('Reservasjonens status er ukjent. Fortsett for å finne samme reservasjon først.');
+    _cleaningCancellation = true;
+    try {
+      // The cancellation intent is durable before any network cleanup. A lost
+      // reserve response is reconciled with the original idempotency key;
+      // never send blocks or finalize a cancelled job.
+      await _save();
+      if (job.assetId == null && job.reserveAttempted) {
+        final reservation = await _call(job.wifiOnly, 'POST', MediaBackendContract.routes['reserve']!, json: job.draft);
+        final id = reservation['assetId'];
+        if (id is! String || !_uuidPattern.hasMatch(id) || !const {'server', 'tus'}.contains(reservation['uploadMode'])) {
+          throw ApiException('Ugyldig reservasjonsrespons.');
+        }
+        job.assetId = id;
+        await _save();
+      }
+      if (job.assetId != null) {
+        final status = await _status(job);
+        if (status['ready'] == true) {
+          await _complete(job);
+          return _QueueOutcome.completed;
+        }
+        final data = await _call(job.wifiOnly, 'DELETE', _route(job, 'discard'));
+        if (data['discarded'] != true) throw ApiException('Serveren har ikke bekreftet opprydding.');
+      }
+      if (_networkWaitId == job.id) _networkWaitId = null;
+      job.state = 'cancelled'; job.autoContinue = false; job.cancelRequested = false; job.notice = null;
+      quotaKnown = false;
+      await _save();
+      await _removeStaged(job);
+      _emit();
+      return _QueueOutcome.skipped;
+    } catch (error) {
+      job.state = 'paused';
+      job.cancelRequested = true;
+      if (error is _JournalFailure) loaded = false;
+      final network = error is _NetworkPaused || _networkInterrupted;
+      final retry = network || _recoverable(error) || (error is ApiException && const {429, 500}.contains(error.statusCode));
+      job.autoContinue = retry && !_paused && _current;
+      job.notice = 'Avbrutt lokalt. Serveropprydding gjenstår: ${_explain(error)}';
+      message = job.notice;
+      if (network) _networkWaitId = job.id;
+      try { await _save(); } catch (_) { loaded = false; }
+      _emit();
+      if (!loaded) return _QueueOutcome.blocked;
+      if (retry) _scheduleRecovery();
+      return _QueueOutcome.skipped;
+    } finally {
+      _cleaningCancellation = false;
     }
-    if (job.assetId != null) {
-      final status = await _status(job);
-      if (status['ready'] == true) { await _complete(job); return; }
-      final data = await _call(job.wifiOnly, 'DELETE', _route(job, 'discard'));
-      if (data['discarded'] != true) throw ApiException('Serveren har ikke bekreftet opprydding.');
-    }
-    if (_networkWaitId == job.id) _networkWaitId = null;
-    job.state = 'cancelled'; job.autoContinue = false; job.notice = null;
-    quotaKnown = false;
-    await _save();
-    await _removeStaged(job);
-    _emit();
-  });
+  }
 
   String _route(SharedTransfer job, String key, [int? offset]) => MediaBackendContract.routes[key]!
       .replaceAll('{assetId}', job.assetId!).replaceAll('{offset}', '${offset ?? 0}');
@@ -535,10 +650,12 @@ class SharedMediaTransfers extends ChangeNotifier {
   }
 
   Future<void> _complete(SharedTransfer job) async {
-    job.offset = job.bytes; job.state = 'complete'; job.autoContinue = false; job.notice = null;
+    if (_networkWaitId == job.id) _networkWaitId = null;
+    job.offset = job.bytes; job.state = 'complete'; job.autoContinue = false; job.cancelRequested = false; job.notice = null;
     _retryCount = 0;
     try { await _save(); } catch (_) { job.state = 'paused'; rethrow; }
     await _removeStaged(job);
+    if (job.digest != null) _duplicateIndexes[job.tripId]?.add(job.bytes, job.digest!);
     quotaKnown = false;
     _emit();
   }
@@ -578,6 +695,30 @@ class SharedMediaTransfers extends ChangeNotifier {
       job.digest = digest.toString();
       await _save();
       if (job.assetId == null) {
+        if (!job.reserveAttempted && loadDuplicateIndex != null) {
+          var index = _duplicateIndexes[job.tripId];
+          if (index == null) {
+            try {
+              index = await loadDuplicateIndex!(job.tripId, confirmedFingerprints);
+            } catch (_) {
+              // Do not invent a match or disable a working upload protocol if
+              // a read-only registry is unavailable. Same-pass matches remain
+              // exact; the UI discloses incomplete registry coverage.
+              index = TripMediaDuplicateIndex();
+            }
+            _check();
+            _duplicateIndexes[job.tripId] = index;
+          }
+          _check();
+          if (index.contains(job.bytes, job.digest!)) {
+            job.state = 'duplicate'; job.autoContinue = false;
+            job.notice = 'Allerede lastet opp til denne turen.';
+            await _save();
+            await _removeStaged(job);
+            _emit();
+            return _QueueOutcome.skipped;
+          }
+        }
         if (!job.reserveAttempted) {
           await _quota(job.wifiOnly);
           // Informational: the server may reclaim expired reservations in
@@ -640,10 +781,16 @@ class SharedMediaTransfers extends ChangeNotifier {
       await _finish(job);
       return _QueueOutcome.completed;
     } catch (error) {
+      if (job.cancelRequested && _current && error is! _JournalFailure) {
+        return _QueueOutcome.cancelRequested;
+      }
       // A transport error may arrive just before the connectivity event.
       var networkLost = false;
       if (_current && !_paused && (error is SocketException || error is http.ClientException || error is TimeoutException)) {
         try { networkLost = !await networkAllowed(job.wifiOnly); } catch (_) { /* keep the original error */ }
+      }
+      if (job.cancelRequested && _current && error is! _JournalFailure) {
+        return _QueueOutcome.cancelRequested;
       }
       final stopped = _paused || !_current;
       final network = !stopped && (_networkInterrupted || networkLost || error is _NetworkPaused);
@@ -723,6 +870,10 @@ class SharedMediaTransfers extends ChangeNotifier {
 
   @override
   void dispose() { _disposed = true; _retryTimer?.cancel(); api.abort(); super.dispose(); }
+}
+
+class _CancellationRequested implements Exception {
+  const _CancellationRequested();
 }
 
 class _TransferPaused implements Exception {

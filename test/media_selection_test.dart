@@ -87,9 +87,11 @@ void main() {
     await tester.tap(find.text('Galleri'));
     await tester.pumpAndSettle();
     expect(find.text('2 valgte filer · 128,0 MiB'), findsOneWidget);
+    await tester.scrollUntilVisible(find.byTooltip('Fjern video.mp4'), 100);
     await tester.tap(find.byTooltip('Fjern video.mp4'));
     await tester.pumpAndSettle();
     expect(find.text('1 valgt fil · 3 B'), findsOneWidget);
+    await tester.ensureVisible(find.text('Fjern alle'));
     await tester.tap(find.text('Fjern alle'));
     await tester.pumpAndSettle();
     expect(find.text('0 valgte filer'), findsOneWidget);
@@ -122,8 +124,8 @@ void main() {
     expect(source.recordedVideo, isFalse);
     expect(find.text('1 valgt fil · 3 B'), findsOneWidget);
     final upload = find.ancestor(of: find.text('Start opplasting'), matching: find.byWidgetPredicate((widget) => widget is FilledButton));
-    // The upload button is lazily built below the selection and destination
-    // cards. Target the vertical workspace, not the horizontal thumbnail list.
+    // The upload button is lazily built below the destination and selection.
+    // Target the single vertical workspace.
     final workspaceScroll = find.byWidgetPredicate((widget) =>
         widget is Scrollable && widget.axisDirection == AxisDirection.down);
     expect(workspaceScroll, findsOneWidget);

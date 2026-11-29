@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import '../../auth/auth_service.dart';
 import 'shared_media_api.dart';
+import 'media_gallery.dart';
 import 'shared_media_transfers.dart';
 
 /// Owns the single existing transfer engine for the authenticated app session.
@@ -15,6 +16,7 @@ class MediaTransferRuntime {
   final int Function() generation;
   static const _channel = MethodChannel('no.govia.mobile/media_transfer_runtime');
   SharedMediaTransfers? _controller;
+  SharedMediaApi? _registryApi;
   StreamSubscription<List<ConnectivityResult>>? _network;
   bool _serviceRequested = false;
   bool _idleReported = false;
@@ -30,8 +32,12 @@ class MediaTransferRuntime {
     }
     final session = generation();
     bool current() => auth.user?.id == owner && generation() == session;
+    final registry = SharedMediaApi(isCurrent: current, token: (refresh) => auth.mediaAccessToken(owner, refresh: refresh));
+    _registryApi = registry;
+    final gallery = MediaGallery(owner: owner, api: registry, isCurrent: current);
     final engine = SharedMediaTransfers(owner: owner, isCurrent: current,
       automaticRecovery: true,
+      loadDuplicateIndex: (trip, local) => gallery.duplicateIndex(trip, local: local),
       api: SharedMediaApi(isCurrent: current, token: (refresh) => auth.mediaAccessToken(owner, refresh: refresh)),
       networkAllowed: (wifiOnly) async {
         final results = await Connectivity().checkConnectivity();
@@ -78,6 +84,7 @@ class MediaTransferRuntime {
     unawaited(_network?.cancel()); _network = null;
     _controller?.removeListener(_changed);
     _controller?.dispose(); _controller = null;
+    _registryApi?.abort(); _registryApi = null;
     if (_serviceRequested) unawaited(_notify('stop', 0));
     _serviceRequested = false; _idleReported = false; _lastProgress = -1;
   }

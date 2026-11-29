@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:govia_mobile/features/media/data/media_selection.dart';
+import 'package:govia_mobile/features/media/data/media_gallery.dart';
 import 'package:govia_mobile/features/media/data/shared_media_api.dart';
 import 'package:govia_mobile/features/media/data/shared_media_transfers.dart';
 import 'package:http/http.dart' as http;
@@ -22,14 +23,16 @@ class _QueueServer {
   final files = <String, _RemoteFile>{};
   final reservations = <String>[];
   final completed = <String>[];
+  final discarded = <String>[];
+  final chunks = <String>[];
   String? rejectFile, quotaFile;
   bool online = true, wifi = true, current = true;
-  void Function(String name)? afterReserve;
+  void Function(String name)? afterReserve, afterChunk, afterFinalize;
   int requests = 0;
   http.Response ok(Map<String, dynamic> data) => http.Response(jsonEncode({'ok': true, 'data': data}), 200);
   http.Response error(int status, String code) => http.Response(jsonEncode({'ok': false, 'error': {'code': code}}), status);
 
-  SharedMediaTransfers controller({bool automaticRecovery = false}) => SharedMediaTransfers(automaticRecovery: automaticRecovery,owner: 'queue-owner', isCurrent: () => current,
+  SharedMediaTransfers controller({bool automaticRecovery = false, Future<TripMediaDuplicateIndex> Function(String, Map<String, ({int bytes, String digest})>)? loadDuplicateIndex}) => SharedMediaTransfers(automaticRecovery: automaticRecovery, loadDuplicateIndex: loadDuplicateIndex, owner: 'queue-owner', isCurrent: () => current,
     directory: () async => root, networkAllowed: (onlyWifi) async => online && (!onlyWifi || wifi), delay: (_) async {},
     api: SharedMediaApi(isCurrent: () => current, token: (_) async => 'test-token', clientFactory: () => MockClient(handle)));
 
@@ -54,12 +57,18 @@ class _QueueServer {
     final id = request.url.pathSegments[4];
     final file = files[id]!;
     if (path.endsWith('/local-transfer')) {
-      if (request.method == 'DELETE') return ok({'discarded': true});
+      if (request.method == 'DELETE') {
+        expect(file.ready, isFalse);
+        discarded.add(file.name);
+        return ok({'discarded': true});
+      }
       return ok({'offset': file.offset, 'total': file.total, 'chunkBytes': 4, 'ready': file.ready});
     }
     if (path.contains('/local-chunk/')) {
       expect(int.parse(path.split('/').last), file.offset);
       file.offset += request.bodyBytes.length;
+      chunks.add(file.name);
+      afterChunk?.call(file.name);
       return ok({'offset': file.offset, 'total': file.total});
     }
     if (path.endsWith('/finalize')) {
@@ -67,6 +76,7 @@ class _QueueServer {
       expect(file.ready, isFalse);
       file.ready = true;
       completed.add(file.name);
+      afterFinalize?.call(file.name);
       return ok({'state': 'ready'});
     }
     throw StateError('Unexpected route $path');
@@ -319,6 +329,129 @@ void main() {
     await controller.restoreAutomaticQueue();
     expect(server.requests, 0);
     expect(controller.automaticPending, isFalse);
+  });
+
+  test('cancel active file during a chunk, leave other files running', () async {
+    Future<void>? cancellation;
+    server.afterChunk = (name) {
+      if (name == 'first.jpg' && cancellation == null) {
+        cancellation = controller.discard(controller.active!.id);
+      }
+    };
+    await start();
+    await cancellation!;
+    expect(server.discarded, ['first.jpg']);
+    expect(server.chunks.where((name) => name == 'first.jpg'), hasLength(1));
+    expect(server.completed, ['second.mp4', 'third.jpg']);
+    expect(controller.jobs.first.state, 'cancelled');
+    expect(controller.jobs.first.cancelRequested, isFalse);
+    expect(File(media.first.path).existsSync(), isTrue);
+  });
+
+  test('cancel all stops waiting reservations and preserves completed media', () async {
+    Future<void>? cancellation;
+    server.afterChunk = (name) {
+      if (name == 'second.mp4' && cancellation == null) {
+        cancellation = controller.discardAll();
+      }
+    };
+    await start();
+    await cancellation!;
+    expect(server.completed, ['first.jpg']);
+    expect(server.reservations, ['first.jpg', 'second.mp4']);
+    expect(server.discarded, ['second.mp4']);
+    expect(controller.jobs.map((j) => j.state), ['complete', 'cancelled', 'cancelled']);
+    expect(media.every((file) => File(file.path).existsSync()), isTrue);
+  });
+
+  test('cancel survives offline cleanup and recovery never sends another block', () async {
+    controller.dispose();
+    controller = server.controller(automaticRecovery: true);
+    Future<void>? cancellation;
+    server.afterChunk = (_) {
+      if (cancellation == null) {
+        server.online = false;
+        cancellation = controller.discard(controller.active!.id);
+      }
+    };
+    await start(selection: [media.first]);
+    await cancellation!;
+    expect(controller.jobs.single.cancelRequested, isTrue);
+    expect(controller.jobs.single.terminal, isFalse);
+    expect(server.discarded, isEmpty);
+    expect(server.completed, isEmpty);
+    final sent = server.chunks.length;
+    controller.dispose();
+    server.online = true;
+    server.afterChunk = null;
+    controller = server.controller(automaticRecovery: true);
+    await controller.restoreAutomaticQueue();
+    expect(controller.jobs.single.state, 'cancelled');
+    expect(server.discarded, ['first.jpg']);
+    expect(server.chunks.length, sent);
+    expect(server.completed, isEmpty);
+  });
+
+  test('ambiguous reservation cancellation reconciles same identity without uploading', () async {
+    Future<void>? cancellation;
+    server.afterReserve = (_) {
+      server.afterReserve = null;
+      cancellation = controller.discard(controller.active!.id);
+      throw const SocketException('lost reserve response');
+    };
+    await start(selection: [media.first]);
+    await cancellation!;
+    expect(server.reservations, ['first.jpg', 'first.jpg']);
+    expect(server.files, hasLength(1));
+    expect(server.chunks, isEmpty);
+    expect(server.discarded, ['first.jpg']);
+    expect(controller.jobs.single.state, 'cancelled');
+  });
+
+  test('cancel racing confirmed finalization never deletes ready media', () async {
+    Future<void>? cancellation;
+    server.afterFinalize = (_) {
+      cancellation = controller.discard(controller.active!.id);
+    };
+    await start(selection: [media.first]);
+    await cancellation!;
+    expect(server.completed, ['first.jpg']);
+    expect(server.discarded, isEmpty);
+    expect(controller.jobs.single.state, 'complete');
+  });
+
+  test('exact duplicate within one trip is skipped before reservation; another trip is allowed', () async {
+    controller.dispose();
+    var scans = 0;
+    controller = server.controller(loadDuplicateIndex: (_, _) async {
+      scans++;
+      return TripMediaDuplicateIndex();
+    });
+    // The fixture files have identical bytes despite different names.
+    await start(selection: [media.first, media.last]);
+    expect(server.reservations, ['first.jpg']);
+    expect(controller.jobs.map((job) => job.state), ['complete', 'duplicate']);
+    expect(controller.summary.duplicates, 1);
+    expect(scans, 1);
+    expect(await controller.start([media.first], tripId: 'trip-b', tripName: 'Tur B', wifiOnly: true), isTrue);
+    expect(server.reservations, ['first.jpg', 'first.jpg']);
+    expect(scans, 2);
+  });
+
+  test('prior confirmed content fingerprint prevents another reserve after recovery', () async {
+    await start(selection: [media.first]);
+    final previous = controller.jobs.single;
+    controller.dispose();
+    controller = server.controller(loadDuplicateIndex: (trip, local) async {
+      expect(trip, 'trip-a');
+      final fingerprint = local[previous.assetId]!;
+      expect(fingerprint.digest, previous.digest);
+      return TripMediaDuplicateIndex()..add(fingerprint.bytes, fingerprint.digest);
+    });
+    await start(selection: [media.last]);
+    expect(server.reservations, ['first.jpg']);
+    expect(controller.jobs.last.state, 'duplicate');
+    expect(controller.summary.duplicates, 1);
   });
 
 }

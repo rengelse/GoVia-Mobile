@@ -1,3 +1,11 @@
+# GoVia Mobile v0.1.166+167 – Mobile Media Core Acceptance
+
+- Cancel active or queued individual files, or all unfinished transfers, from Last opp / Overføringer. A persisted cancellation intent prevents recovery from sending more blocks; server discard uses the original reservation, and ready media/originals are preserved. Cleanup can remain pending when the server/network cannot confirm it.
+- Exact SHA-256 duplicate checks against the paginated trip gallery and verified local upload fingerprints for assets still present. Queue checks staged bytes before a new reservation; same-pass matches skip without a second upload. Old registry rows without checksums cannot be matched across clients reliably. Missing/unavailable registry checks remain explicitly uncertain; no filename-based dedupe, full-original downloads, or new backend endpoints.
+- Destination-first compact upload layout, vertical lazy file list, file count/bytes, duplicate labels, queue progress and cancel controls. Existing shared transfer engine, background recovery, cloud placeholders and navigation are unchanged in scope.
+- Backend follow-up: verify/expose a canonical lowercase SHA-256 of the ready original in the existing trip asset list for all clients/providers (see docs/acceptance/media-core-v0.1.166.md). No backend or SQL changes included in this Mobile-only package. Flutter/Android CI and physical-device verification required.
+- GitHub tag `v0.1.166`, Android versionCode 167.
+
 # GoVia Mobile v0.1.165+166 – Media Recovery CI Repair Revision
 
 - Repack of v0.1.164 with a new release version; no functional or workflow changes.
