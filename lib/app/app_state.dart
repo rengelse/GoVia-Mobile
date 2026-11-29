@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
 import '../core/config/app_config.dart';
 import '../core/network/api_client.dart';
+import '../core/network/media_backend_contract.dart';
 import '../core/storage/local_store.dart';
 import '../domain/models.dart';
 import '../features/auth/auth_service.dart';
@@ -27,6 +28,9 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   final ApiClient api;
   final LocalStore store;
   final NotificationRepository notificationRepository;
+
+  Future<MediaBackendContract> discoverMediaBackend() =>
+      MediaBackendContract.discover(api, () => auth.user?.id);
   StreamSubscription<dynamic>? _authSubscription;
   Timer? _platformNoticePollTimer;
   String? _platformNoticeUserId;
@@ -347,6 +351,10 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     if (uid == _platformNoticeUserId) return;
     _platformNoticeGeneration++;
     _platformNoticeUserId = uid;
+    if (profile?.id != uid) {
+      profile = null;
+      profileLoading = false;
+    }
     _platformNotices = const [];
     _platformNoticeStates = const {};
     platformNoticeError = null;
@@ -586,13 +594,19 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> refreshCloud() async {
     if (!auth.signedIn) return;
+    final owner = auth.user?.id;
+    bool current() => !_isDisposed && auth.user?.id == owner;
     try {
       await _flushPendingTripStatusUpdates();
+      if (!current()) return;
       try { await refreshProfile(notify: false); } catch (_) {}
-      final result = await api.domain('trip', 'list', const []);
+      if (!current()) return;
+      final result = await api.domain('trip', 'listForUser', const []);
+      if (!current()) return;
       final raw = _unwrapList(result);
       final cloudTrips = await Future.wait(raw.map((row) async {
         final base = _tripFromLooseJson(row);
+        if (!current()) return base;
         try {
           final stageResult = await api.domain('stage', 'listForTrip', [base.id]);
           final stages = _unwrapList(stageResult).map(_stageFromLooseJson).toList(growable: false)
@@ -602,6 +616,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
           return base;
         }
       }));
+      if (!current()) return;
       trips = _mergeLocalTripSnapshots(_mergeCompletedSnapshots(cloudTrips));
       final storedActiveId = store.readString('active_trip_id');
       activeTrip = trips.where((trip) => trip.id == storedActiveId && _canBeActiveTrip(trip)).firstOrNull
@@ -610,6 +625,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       offline = false;
       error = null;
       await refreshCloudNotifications();
+      if (!current()) return;
       final weatherTrip = activeTrip;
       if (weatherTrip != null) unawaited(refreshTripWeather(weatherTrip));
       try {
@@ -618,10 +634,12 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         // Chat is independent of trip hydration.
       }
     } catch (_) {
+      if (!current()) return;
       offline = true;
       trips = _mergeLocalTripSnapshots(_mergeCompletedSnapshots(trips));
       error = 'Cloud-sync utilgjengelig. Viser lokal data der den finnes.';
     }
+    if (!current()) return;
     notifyListeners();
     _scheduleAndroidAutoSync();
   }
@@ -699,22 +717,32 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> refreshProfile({bool notify = true}) async {
     final user = auth.user;
     if (user == null) return;
+    bool current() => !_isDisposed && auth.user?.id == user.id;
+    final cacheKey = 'profile_cache_${user.id}';
     profileLoading = true;
     if (notify) notifyListeners();
     try {
       final result = await api.domain('profile', 'getById', [user.id]);
+      if (!current()) return;
       final raw = _unwrapScalar(result);
-      if (raw is Map) {
+      if (raw is Map && raw['id'] == user.id) {
         profile = _profileFromLooseJson(Map<String, dynamic>.from(raw), fallbackEmail: user.email ?? '');
-        await store.writeJson('profile_cache', _profileToJson(profile!));
+        await store.writeJson(cacheKey, _profileToJson(profile!));
+      } else {
+        throw StateError('GoVia returnerte ikke den aktive brukerens profil.');
       }
     } catch (_) {
-      final cached = store.readJson('profile_cache');
-      if (cached != null) profile = _profileFromLooseJson(cached, fallbackEmail: user.email ?? '');
+      if (!current()) return;
+      final cached = store.readJson(cacheKey);
+      if (cached != null && cached['id'] == user.id) {
+        profile = _profileFromLooseJson(cached, fallbackEmail: user.email ?? '');
+      }
       rethrow;
     } finally {
-      profileLoading = false;
-      if (notify) notifyListeners();
+      if (current()) {
+        profileLoading = false;
+        if (notify) notifyListeners();
+      }
     }
   }
 
@@ -749,9 +777,11 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     if (patch.isEmpty) return;
     final result = await api.domain('profile', 'update', [user.id, patch]);
     final raw = _unwrapScalar(result);
-    if (raw is! Map) throw StateError('GoVia bekreftet ikke profiloppdateringen.');
+    if (_isDisposed || auth.user?.id != user.id) return;
+    if (raw is! Map || raw['id'] != user.id) throw StateError('GoVia bekreftet ikke profiloppdateringen.');
     profile = _profileFromLooseJson(Map<String, dynamic>.from(raw), fallbackEmail: user.email ?? '');
-    await store.writeJson('profile_cache', _profileToJson(profile!));
+    await store.writeJson('profile_cache_${user.id}', _profileToJson(profile!));
+    if (_isDisposed || auth.user?.id != user.id) return;
     notifyListeners();
     if (voiceEnabled != null) _scheduleAndroidAutoSync();
   }

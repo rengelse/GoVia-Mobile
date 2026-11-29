@@ -1,3 +1,11 @@
+# GoVia Mobile v0.1.150+151 – Architecture & Backend Alignment
+
+- Aligns the mobile trip repository call with the backend v0.86.650 manifest (`trip.listForUser`).
+- Adds explicit read-only discovery of media transfer protocol v1, validates fixed routes, required trip, resumability, SHA-256 and private-server exclusion; no startup call or media UI.
+- Scopes profile cache by GoVia user and discards delayed profile/trip hydration responses after an observed account change. Legacy unscoped profile cache is no longer read.
+- Retains existing themes, screens, native navigation and Android Auto, dependencies and signing setup.
+- GitHub tag `v0.1.150`, Android versionCode 151. Flutter/Android build and device verification remain pending CI.
+
 # GoVia Mobile v0.1.149+150 – Weather Test Auth Mock Fix
 
 ## v0.1.149 – CI Flutter test repair

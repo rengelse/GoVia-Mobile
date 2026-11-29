@@ -1,0 +1,39 @@
+{
+  "ok": true,
+  "data": {
+    "version": 1,
+    "shared": {
+      "supported": true,
+      "tripRequired": true,
+      "stageOptional": true,
+      "resumable": true,
+      "requestIdRequired": true,
+      "sourceKind": "mobile",
+      "checksum": "sha256",
+      "chunkSizeFromStatus": true,
+      "mimeTypes": [
+        "image/jpeg",
+        "image/png",
+        "image/webp",
+        "image/heic",
+        "video/mp4",
+        "video/quicktime",
+        "video/webm"
+      ],
+      "routes": {
+        "quota": "/api/v1/media/storage/quota",
+        "reserve": "/api/v1/media/assets",
+        "status": "/api/v1/media/assets/{assetId}/local-transfer",
+        "chunk": "/api/v1/media/assets/{assetId}/local-chunk/{offset}",
+        "finalize": "/api/v1/media/assets/{assetId}/finalize",
+        "discard": "/api/v1/media/assets/{assetId}/local-transfer"
+      }
+    },
+    "privateCloud": {
+      "serverUpload": false,
+      "mobileWriteConfigured": false,
+      "status": "mobile_provider_registration_required"
+    }
+  },
+  "requestId": "fixture"
+}
