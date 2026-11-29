@@ -136,7 +136,7 @@ class _GoViaAppState extends State<GoViaApp> {
       AppRoutes.invitation => const InvitationScreen(),
       AppRoutes.mediaUpload => MediaUploadWorkspace(args: settings.arguments is MediaUploadArgs ? settings.arguments as MediaUploadArgs : const MediaUploadArgs()),
       AppRoutes.mediaCloudAccounts => const MediaCloudAccountsScreen(),
-      AppRoutes.mediaTransfers => MediaTransfersScreen(transfers: settings.arguments is SharedMediaTransfers ? settings.arguments as SharedMediaTransfers : null),
+      AppRoutes.mediaTransfers => MediaTransfersScreen(transfers: settings.arguments is SharedMediaTransfers ? settings.arguments as SharedMediaTransfers : state.mediaRuntime.controller),
       AppRoutes.newTrip => NewTripScreen(transport: settings.arguments as StageTransport?),
       AppRoutes.planTrip => PlanTripScreen(request: settings.arguments as PlanTripRequest? ?? const PlanTripRequest()),
       AppRoutes.roundTrip => const RoundTripScreen(),

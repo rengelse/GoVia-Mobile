@@ -39,6 +39,7 @@ class SharedTransfer {
   String? assetId, digest;
   bool reserveAttempted = false;
   bool staged = false;
+  bool autoContinue = false;
   int offset = 0;
   String state = 'queued';
   String? notice;
@@ -48,7 +49,7 @@ class SharedTransfer {
   Map<String, dynamic> toJson() => {'id': id, 'path': path, 'name': name, 'bytes': bytes, 'mime': mime,
     'tripId': tripId, 'tripName': tripName, 'stageId': stageId, 'wifiOnly': wifiOnly,
     'assetId': assetId, 'digest': digest, 'reserveAttempted': reserveAttempted,
-    'offset': offset, 'state': state, 'notice': notice, 'batchId': batchId, 'staged': staged};
+    'offset': offset, 'state': state, 'notice': notice, 'batchId': batchId, 'staged': staged, 'autoContinue': autoContinue};
   factory SharedTransfer.fromJson(Map<String, dynamic> j) {
     final job = SharedTransfer(id: j['id'] as String, path: j['path'] as String, name: j['name'] as String,
       bytes: j['bytes'] as int, mime: j['mime'] as String, tripId: j['tripId'] as String,
@@ -57,6 +58,7 @@ class SharedTransfer {
     job.digest = j['digest'] as String?;
     job.reserveAttempted = j['reserveAttempted'] as bool;
     job.staged = j['staged'] as bool? ?? false;
+    job.autoContinue = j['autoContinue'] as bool? ?? false;
     job.offset = j['offset'] as int;
     job.state = j['state'] as String;
     job.notice = j['notice'] as String?;
@@ -98,13 +100,16 @@ class SharedQueueSummary {
 enum _QueueOutcome { completed, skipped, blocked }
 
 /// Account-bound journal and durable source copies. The existing controller can
-/// continue while the OS schedules this Dart isolate. No native background worker.
+/// continue while the OS schedules this Dart isolate; runtime owns native service.
 /// Never deletes originals.
 class SharedMediaTransfers extends ChangeNotifier {
   SharedMediaTransfers({required this.owner, required this.api, required this.isCurrent,
     required this.networkAllowed, Future<Directory> Function()? directory,
-    Future<void> Function(Duration)? delay}) : _directory = directory ?? getApplicationSupportDirectory,
+    Future<void> Function(Duration)? delay, this.automaticRecovery = false}) : _directory = directory ?? getApplicationSupportDirectory,
       _delay = delay ?? ((duration) => Future<void>.delayed(duration));
+  final bool automaticRecovery;
+  Timer? _retryTimer;
+  int _retryCount = 0;
   final String owner;
   final SharedMediaApi api;
   final bool Function() isCurrent;
@@ -121,6 +126,8 @@ class SharedMediaTransfers extends ChangeNotifier {
   final Set<String> _focusBatches = {};
   bool get waitingForNetwork => _networkWaitId != null || _networkInterrupted;
   bool get queueRunning => _processingQueue;
+  bool get recoveryPending => _retryTimer != null;
+  bool get automaticPending => !_paused && _jobs.any((j) => !j.terminal && j.autoContinue);
   bool get canResumeQueue => loaded && !busy && _jobs.any((j) => j.state == 'queued' || j.state == 'paused' || j.state == 'failed');
   SharedQueueSummary get summary {
     final ids = {..._focusBatches, ..._jobs.where((j) => !j.terminal).map((j) => j.batchId)};
@@ -163,15 +170,27 @@ class SharedMediaTransfers extends ChangeNotifier {
   }
   void pause() {
     final wasWaiting = waitingForNetwork;
+    _retryTimer?.cancel(); _retryTimer = null;
+    for (final job in _jobs) { job.autoContinue = false; }
     _paused = true;
     _networkWaitId = null;
     _networkInterrupted = false;
     _retryNetwork = false;
     api.abort();
+    if (automaticRecovery && !busy && loaded && _journal != null && _current) {
+      unawaited(_persistPause());
+    }
     if (wasWaiting && !busy) {
       message = 'Køen er satt på pause.';
       _emit();
     }
+  }
+
+  Future<void> _persistPause() async {
+    if (_operationActive || !_current) return;
+    _operationActive = true; busy = true; _emit();
+    try { await _save(); } catch (_) { loaded = false; message = 'Kunne ikke lagre pause.'; }
+    finally { busy = false; _operationActive = false; _emit(); }
   }
 
   /// Only a running queue interrupted by connectivity is auto-resumed.
@@ -206,7 +225,30 @@ class SharedMediaTransfers extends ChangeNotifier {
     try { allowed = await networkAllowed(job.wifiOnly); }
     catch (_) { return; }
     if (!allowed || busy || !_current || _paused || _networkWaitId != id) return;
-    await resume(id);
+    await _resumeAutomatic(id);
+  }
+
+  Future<void> _resumeAutomatic([String? first]) => _run(() async {
+    final pending = _jobs.where((j) => !j.terminal && j.autoContinue).toList();
+    if (first != null) pending.sort((a, b) => (a.id == first ? 0 : 1).compareTo(b.id == first ? 0 : 1));
+    await _drain(pending);
+  });
+
+  Future<void> restoreAutomaticQueue() async {
+    if (!automaticRecovery || !_current) return;
+    await load();
+    if (loaded && automaticPending) await _resumeAutomatic();
+  }
+
+  void _scheduleRecovery() {
+    if (!automaticRecovery || !_current || _paused || _retryTimer != null) return;
+    final seconds = min(300, 5 * (1 << min(_retryCount++, 6)));
+    _retryTimer = Timer(Duration(seconds: seconds), () {
+      _retryTimer = null;
+      if (!_current || _paused) return;
+      if (busy) { _scheduleRecovery(); return; }
+      unawaited(_resumeAutomatic());
+    });
   }
 
   Directory get _stageDir => Directory('${_journal!.path}.sources');
@@ -302,6 +344,7 @@ class SharedMediaTransfers extends ChangeNotifier {
     if (!_current || busy) return;
     if (_operationActive) { message = 'En annen overføring avsluttes. Prøv igjen.'; _emit(); return; }
     _operationActive = true;
+    _retryTimer?.cancel(); _retryTimer = null;
     busy = true; _paused = false; _networkInterrupted = false; message = null;
     _emit();
     try {
@@ -313,9 +356,14 @@ class SharedMediaTransfers extends ChangeNotifier {
       if (error is _JournalFailure) loaded = false;
     }
     finally {
+      if (_paused && loaded && _current) {
+        for (final job in _jobs) { job.autoContinue = false; }
+        try { await _save(); } catch (_) { loaded = false; message = 'Kunne ikke lagre pause.'; }
+      }
       active = null; _processingQueue = false; _networkInterrupted = false;
       busy = false; _operationActive = false; _emit();
       if (_retryNetwork) unawaited(_resumeAfterNetwork());
+      if (automaticRecovery && loaded && automaticPending && _retryTimer == null) _scheduleRecovery();
     }
   }
 
@@ -360,6 +408,7 @@ class SharedMediaTransfers extends ChangeNotifier {
           job.state = 'failed';
           job.notice = 'Filformat eller filnavn støttes ikke av GoVia.';
         }
+        job.autoContinue = job.state == 'queued';
         batch.add(job);
       }
       if (batch.isEmpty) throw const _TransferPaused('Ingen nye gyldige filer. Se eksisterende overføringer.');
@@ -371,7 +420,7 @@ class SharedMediaTransfers extends ChangeNotifier {
           // (e.g. full disk) rejects the batch rather than claiming durability.
           final source = File(job.path);
           if (!await source.exists() || await source.length() != job.bytes) {
-            job.state = 'failed';
+            job.state = 'failed'; job.autoContinue = false;
             job.notice = 'Kildefilen er ikke tilgjengelig eller er endret.';
             continue;
           }
@@ -420,14 +469,20 @@ class SharedMediaTransfers extends ChangeNotifier {
     final job = _jobs.firstWhere((j) => j.id == id);
     if (!job.terminal) {
       _focusBatches.clear();
-      await _drain([job, ..._jobs.where((j) => j.id != id && j.state == 'queued')]);
+      final pending = [job, ..._jobs.where((j) => j.id != id && j.state == 'queued')];
+      for (final item in pending) { item.autoContinue = true; }
+      await _save();
+      await _drain(pending);
     }
   });
 
   /// Explicit retry of unfinished jobs; each is attempted at most once per pass.
   Future<void> resumeQueue() => _run(() async {
     _focusBatches.clear();
-    await _drain(_jobs.where((j) => !j.terminal).toList());
+    final pending = _jobs.where((j) => !j.terminal).toList();
+    for (final job in pending) { job.autoContinue = true; }
+    await _save();
+    await _drain(pending);
   });
 
   Future<void> discard(String id) => _run(() async {
@@ -444,7 +499,7 @@ class SharedMediaTransfers extends ChangeNotifier {
       if (data['discarded'] != true) throw ApiException('Serveren har ikke bekreftet opprydding.');
     }
     if (_networkWaitId == job.id) _networkWaitId = null;
-    job.state = 'cancelled'; job.notice = null;
+    job.state = 'cancelled'; job.autoContinue = false; job.notice = null;
     quotaKnown = false;
     await _save();
     await _removeStaged(job);
@@ -480,7 +535,8 @@ class SharedMediaTransfers extends ChangeNotifier {
   }
 
   Future<void> _complete(SharedTransfer job) async {
-    job.offset = job.bytes; job.state = 'complete'; job.notice = null;
+    job.offset = job.bytes; job.state = 'complete'; job.autoContinue = false; job.notice = null;
+    _retryCount = 0;
     try { await _save(); } catch (_) { job.state = 'paused'; rethrow; }
     await _removeStaged(job);
     quotaKnown = false;
@@ -603,7 +659,14 @@ class SharedMediaTransfers extends ChangeNotifier {
       job.notice = stopped ? 'Overføringen er satt på pause.' : network
           ? (job.wifiOnly ? 'Venter på Wi-Fi.' : 'Venter på nettverk.') : _explain(error);
       message = job.notice;
+      final retry = !stopped && !isolated && !network && (_recoverable(error) || error is _VerificationPending ||
+          (error is ApiException && const {429, 500}.contains(error.statusCode)));
       if (network) _networkWaitId = job.id;
+      if (automaticRecovery && retry) { job.state = 'paused'; job.notice = 'Midlertidig feil. Prøver automatisk igjen.'; message = job.notice; }
+      if (!network && !(automaticRecovery && retry)) {
+        job.autoContinue = false;
+        if (!isolated) { for (final item in _jobs) { item.autoContinue = false; } }
+      }
       try { await _save(); } catch (_) {
         message = 'Kunne ikke lagre journalen. Kontroller serverstatus før ny overføring.';
         loaded = false;
@@ -615,6 +678,7 @@ class SharedMediaTransfers extends ChangeNotifier {
         _networkWaitId = null;
         return _QueueOutcome.blocked;
       }
+      if (automaticRecovery && (retry || network)) _scheduleRecovery();
       return isolated ? _QueueOutcome.skipped : _QueueOutcome.blocked;
     }
   }
@@ -632,10 +696,10 @@ class SharedMediaTransfers extends ChangeNotifier {
     for (var i = 0; i < 60; i++) {
       status = await _status(job);
       if (status['ready'] == true) { await _complete(job); return; }
-      if (status['verifying'] != true) throw const _TransferPaused('Ferdigstilling er ikke bekreftet. Fortsett for å kontrollere status.');
+      if (status['verifying'] != true) throw const _VerificationPending('Ferdigstilling er ikke bekreftet. Fortsett for å kontrollere status.');
       await _delay(const Duration(seconds: 2));
     }
-    throw const _TransferPaused('Serveren verifiserer fortsatt. Fortsett for å kontrollere status.');
+    throw const _VerificationPending('Serveren verifiserer fortsatt. Fortsett for å kontrollere status.');
   }
 
   bool _recoverable(Object e) => e is TimeoutException || e is SocketException || e is http.ClientException ||
@@ -658,7 +722,7 @@ class SharedMediaTransfers extends ChangeNotifier {
   }
 
   @override
-  void dispose() { _disposed = true; pause(); super.dispose(); }
+  void dispose() { _disposed = true; _retryTimer?.cancel(); api.abort(); super.dispose(); }
 }
 
 class _TransferPaused implements Exception {
@@ -676,4 +740,8 @@ class _FileIssue extends _TransferPaused {
 
 class _JournalFailure implements Exception {
   const _JournalFailure();
+}
+
+class _VerificationPending extends _TransferPaused {
+  const _VerificationPending(super.message);
 }

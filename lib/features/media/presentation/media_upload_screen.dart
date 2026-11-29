@@ -46,7 +46,7 @@ class _MediaUploadWorkspaceState extends State<MediaUploadWorkspace> {
   MediaGallery? _gallery;
 
   @override
-  void dispose() { _gallery?.api.abort(); _transfers?.dispose(); super.dispose(); }
+  void dispose() { _gallery?.api.abort(); super.dispose(); }
 
   @override
   Widget build(BuildContext context) {
@@ -61,7 +61,6 @@ class _MediaUploadWorkspaceState extends State<MediaUploadWorkspace> {
       _invalidated = true;
     }
     if (_invalidated) {
-      _transfers?.pause();
       _gallery?.api.abort();
       return const MediaWorkspaceLayout(title: 'Last opp medier', children: [
         MediaWorkspaceNotice('Logg inn og åpne medieopplasting på nytt.'),
@@ -70,12 +69,7 @@ class _MediaUploadWorkspaceState extends State<MediaUploadWorkspace> {
     final owner = _owner!;
     bool sessionCurrent() => mounted && !_invalidated && state.auth.signedIn && state.auth.user?.id == owner &&
         state.mediaWorkspaceSessionGeneration == _generation;
-    _transfers ??= SharedMediaTransfers(owner: owner, isCurrent: sessionCurrent,
-      api: SharedMediaApi(isCurrent: sessionCurrent, token: (refresh) => state.auth.mediaAccessToken(owner, refresh: refresh)),
-      networkAllowed: (wifiOnly) async {
-        final results = await Connectivity().checkConnectivity();
-        return wifiOnly ? results.contains(ConnectivityResult.wifi) : results.any((r) => r != ConnectivityResult.none);
-      });
+    _transfers ??= state.mediaRuntime.controller;
     _gallery ??= MediaGallery(owner: owner, isCurrent: sessionCurrent,
       api: SharedMediaApi(isCurrent: sessionCurrent, token: (refresh) => state.auth.mediaAccessToken(owner, refresh: refresh)));
     return MediaUploadScreen(
@@ -159,7 +153,6 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> with WidgetsBindi
     WidgetsBinding.instance.removeObserver(this);
     unawaited(_networkChanges?.cancel());
     _transfers?.removeListener(_transferChanged);
-    _transfers?.pause();
     super.dispose();
   }
 
@@ -255,8 +248,8 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> with WidgetsBindi
       final lifecycle = WidgetsBinding.instance.lifecycleState;
       transfers.setForeground(lifecycle == null || lifecycle == AppLifecycleState.resumed);
       transfers.addListener(_transferChanged);
-      unawaited(transfers.load());
-      _networkChanges = Connectivity().onConnectivityChanged.listen((results) {
+      if (!transfers.loaded && !transfers.busy) unawaited(transfers.load());
+      if (!transfers.automaticRecovery) _networkChanges = Connectivity().onConnectivityChanged.listen((results) {
         transfers.networkChanged(connected: results.any((r) => r != ConnectivityResult.none),
           wifi: results.contains(ConnectivityResult.wifi));
       }, onError: (Object _) {

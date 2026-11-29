@@ -49,10 +49,10 @@ class SharedQueueOverview extends StatelessWidget {
           Text('${summary.paused} på pause'), Text('${summary.failed} feilet'),
           if (summary.cancelled > 0) Text('${summary.cancelled} avbrutt'),
         ]),
-        if (controller.waitingForNetwork) const MediaWorkspaceNotice('Venter på nettverk. Køen fortsetter automatisk mens arbeidsflaten er åpen.'),
-        if (controller.queueRunning || controller.waitingForNetwork)
+        if (controller.waitingForNetwork) const MediaWorkspaceNotice('Venter på nettverk. Køen fortsetter automatisk når nettverket er tilgjengelig.'),
+        if (controller.queueRunning || controller.waitingForNetwork || controller.recoveryPending)
           OutlinedButton.icon(onPressed: controller.pause, icon: const Icon(Icons.pause), label: const Text('Sett hele køen på pause')),
-        if (controller.canResumeQueue && !controller.waitingForNetwork)
+        if (controller.canResumeQueue && !controller.waitingForNetwork && !controller.recoveryPending)
           FilledButton.icon(onPressed: controller.resumeQueue, icon: const Icon(Icons.play_arrow), label: const Text('Fortsett køen')),
       ],
     )));
@@ -108,7 +108,7 @@ class MediaTransfersScreen extends StatelessWidget {
         for (final job in complete) SharedTransferTile(job: job),
         if (cancelled.isNotEmpty) const SectionTitle('Avbrutt'),
         for (final job in cancelled) SharedTransferTile(job: job),
-        const MediaWorkspaceNotice('Bakgrunnsoverføring er ikke aktivert. Åpne arbeidsflaten og fortsett køen etter at appen har vært lukket.'),
+        const MediaWorkspaceNotice('GoVia fortsetter opplasting i bakgrunnen så lenge Android tillater det. Køen gjenopprettes automatisk når GoVia åpnes igjen.'),
       ]);
     });
   }

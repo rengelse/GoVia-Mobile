@@ -19,6 +19,24 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        val appContext = applicationContext
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "no.govia.mobile/media_transfer_runtime")
+            .setMethodCallHandler { call, result ->
+                val intent = Intent(appContext, MediaTransferService::class.java)
+                try {
+                    when (call.method) {
+                        "update" -> {
+                            intent.putExtra("progress", call.argument<Int>("progress") ?: 0)
+                            ContextCompat.startForegroundService(appContext, intent)
+                            result.success(null)
+                        }
+                        "stop" -> { appContext.stopService(intent); result.success(null) }
+                        else -> result.notImplemented()
+                    }
+                } catch (error: Exception) {
+                    result.error("media_service_unavailable", error.message, null)
+                }
+            }
         val mediaSelection = MediaSelectionBridge(applicationContext)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "no.govia.mobile/media_selection")
             .setMethodCallHandler(mediaSelection::handle)
@@ -87,6 +105,11 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        applicationContext.stopService(Intent(applicationContext, MediaTransferService::class.java))
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 
     override fun onUserLeaveHint() {

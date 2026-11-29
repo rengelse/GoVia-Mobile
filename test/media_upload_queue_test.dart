@@ -29,7 +29,7 @@ class _QueueServer {
   http.Response ok(Map<String, dynamic> data) => http.Response(jsonEncode({'ok': true, 'data': data}), 200);
   http.Response error(int status, String code) => http.Response(jsonEncode({'ok': false, 'error': {'code': code}}), status);
 
-  SharedMediaTransfers controller() => SharedMediaTransfers(owner: 'queue-owner', isCurrent: () => current,
+  SharedMediaTransfers controller({bool automaticRecovery = false}) => SharedMediaTransfers(automaticRecovery: automaticRecovery,owner: 'queue-owner', isCurrent: () => current,
     directory: () async => root, networkAllowed: (onlyWifi) async => online && (!onlyWifi || wifi), delay: (_) async {},
     api: SharedMediaApi(isCurrent: () => current, token: (_) async => 'test-token', clientFactory: () => MockClient(handle)));
 
@@ -291,6 +291,34 @@ void main() {
     expect(controller.summary.totalBytes, 15);
     expect(File(media.first.path).existsSync(), isTrue);
     expect(server.completed, ['second.mp4', 'third.jpg']);
+  });
+
+  test('automatic recovery restores accepted offline queue without a resume tap', () async {
+    controller.dispose();
+    controller = server.controller(automaticRecovery: true);
+    server.online = false;
+    expect(await start(), isTrue);
+    final ids = controller.jobs.map((j) => j.id).toList();
+    controller.dispose();
+    server.online = true;
+    controller = server.controller(automaticRecovery: true);
+    await controller.restoreAutomaticQueue();
+    expect(controller.summary.completed, 3);
+    expect(controller.jobs.map((j) => j.id), ids);
+  });
+  test('explicit pause is durable and is not auto-resumed on reopen', () async {
+    controller.dispose();
+    controller = server.controller(automaticRecovery: true);
+    server.online = false;
+    await start();
+    controller.pause();
+    await waitUntil(() => !controller.busy);
+    controller.dispose();
+    server.online = true;
+    controller = server.controller(automaticRecovery: true);
+    await controller.restoreAutomaticQueue();
+    expect(server.requests, 0);
+    expect(controller.automaticPending, isFalse);
   });
 
 }

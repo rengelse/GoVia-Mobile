@@ -1,3 +1,11 @@
+# GoVia Mobile v0.1.162+163 – Background Transfer Completion, Recovery & Performance (partial)
+
+- One account-session transfer controller replaces route-owned controllers. Leaving the media workspace no longer disposes or pauses the engine. Existing API, journal, chunk protocol and request IDs are reused.
+- New journal autoContinue field records accepted jobs; older records require explicit resume. Explicit pause is persisted; temporary network/server failures and verification delays can retry automatically with bounded backoff. Permanent errors stop automatic recovery. The current account is checked on every request.
+- Android dataSync foreground service displays confirmed progress and holds a bounded wake lock while the existing Flutter engine lives. The service is stopped when that engine is detached. No headless worker or boot scheduler: process termination, task removal and reboot still require reopening GoVia, at which point accepted jobs resume automatically. This is NOT full background completion; notification permission, OS limits and physical-device behavior require acceptance tests.
+- No server, SQL, cloud, navigation or dependency changes. Existing resumable protocol unchanged; no independently measured throughput improvement. Added journal recovery and pause tests; Flutter/Android build and tests not executed locally.
+- GitHub tag `v0.1.162`, Android versionCode 163. Do not mark the background transfer roadmap item complete until process-independent execution and device testing are done.
+
 # GoVia Mobile v0.1.161+162 – Background Transfer & Offline Queue (foundation)
 
 - Stages accepted media in account-scoped application support storage before committing the queue journal; streams source bytes, preserves originals and clears staged copies after confirmed completion/cancellation. Legacy journals remain readable. Android backup rules exclude the queue and staged files.

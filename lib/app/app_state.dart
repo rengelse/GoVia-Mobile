@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
+import '../features/media/data/media_transfer_runtime.dart';
 import '../core/config/app_config.dart';
 import '../core/network/api_client.dart';
 import '../core/network/media_backend_contract.dart';
@@ -26,6 +27,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       _handlePlatformUserChange();
     });
   }
+  late final MediaTransferRuntime mediaRuntime = MediaTransferRuntime(auth: auth, generation: () => mediaWorkspaceSessionGeneration);
   final AuthService auth;
   final ApiClient api;
   final LocalStore store;
@@ -424,6 +426,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     final uid = auth.user?.id;
     if (uid == _platformNoticeUserId) return;
     _platformNoticeGeneration++;
+    mediaRuntime.accountChanged();
     _platformNoticeUserId = uid;
     _tripSessionGeneration++;
     _tripRevision++;
@@ -464,6 +467,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    mediaRuntime.foregroundChanged(state == AppLifecycleState.resumed);
     if (state == AppLifecycleState.resumed && auth.signedIn) {
       unawaited(refreshPlatformNotices());
     }
@@ -1925,6 +1929,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   @override
   void dispose() {
     _isDisposed = true;
+    mediaRuntime.dispose();
     _mapWeatherGeneration++;
     _platformNoticeGeneration++;
     _platformNoticePollTimer?.cancel();
