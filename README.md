@@ -1,3 +1,10 @@
+# GoVia Mobile v0.1.154+155 – Shared Media Upload CI Repair
+
+- Fixes the analyzer's `curly_braces_in_flow_control_structures` finding in `media_transfers_screen.dart` without changing the empty-state behavior.
+- Corrects the camera-photo widget test to scroll the vertical workspace until the lazily built upload button is visible, then still asserts that it is disabled. The horizontal thumbnail list is not used for scrolling.
+- The submitted v0.1.153 CI log reported 169 passing Dart tests and one failing camera widget test; all 13 shared-transfer tests passed, and native JVM and both static gates passed. No changes to the upload engine, UI design, dependencies, backend, native navigation or CI gates.
+- GitHub tag `v0.1.154`, Android versionCode 155. Uses a new release tag rather than overwriting v0.1.153. Flutter analyze/test and device/release verification must pass in CI. Personal Cloud Account Management moves to v0.1.155.
+
 # GoVia Mobile v0.1.153+154 – Shared Media Upload
 
 - Enables foreground, account-bound uploads to the existing GoVia shared trip/stage API (backend v0.86.650, protocol v1).

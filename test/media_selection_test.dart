@@ -122,6 +122,13 @@ void main() {
     expect(source.recordedVideo, isFalse);
     expect(find.text('1 valgt fil · 3 B'), findsOneWidget);
     final upload = find.ancestor(of: find.text('Start opplasting'), matching: find.byWidgetPredicate((widget) => widget is FilledButton));
+    // The upload button is lazily built below the selection and destination
+    // cards. Target the vertical workspace, not the horizontal thumbnail list.
+    final workspaceScroll = find.byWidgetPredicate((widget) =>
+        widget is Scrollable && widget.axisDirection == AxisDirection.down);
+    expect(workspaceScroll, findsOneWidget);
+    await tester.scrollUntilVisible(upload, 150, scrollable: workspaceScroll);
+    expect(upload, findsOneWidget);
     expect(tester.widget<FilledButton>(upload).onPressed, isNull);
     expect(photo.existsSync(), isTrue);
   });

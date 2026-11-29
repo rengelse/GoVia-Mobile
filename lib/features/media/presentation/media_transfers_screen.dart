@@ -35,12 +35,14 @@ class MediaTransfersScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final controller = transfers;
-    if (controller == null) return const MediaWorkspaceLayout(title: 'Overføringer', children: [
-      SectionTitle('Pågående'),
-      Card(child: ListTile(leading: Icon(Icons.cloud_upload_outlined), title: Text('Ingen pågående overføringer'))),
-      SizedBox(height: 18), SectionTitle('Fullført'),
-      Card(child: ListTile(leading: Icon(Icons.history), title: Text('Ingen fullførte overføringer'))),
-    ]);
+    if (controller == null) {
+      return const MediaWorkspaceLayout(title: 'Overføringer', children: [
+        SectionTitle('Pågående'),
+        Card(child: ListTile(leading: Icon(Icons.cloud_upload_outlined), title: Text('Ingen pågående overføringer'))),
+        SizedBox(height: 18), SectionTitle('Fullført'),
+        Card(child: ListTile(leading: Icon(Icons.history), title: Text('Ingen fullførte overføringer'))),
+      ]);
+    }
     // Rebuild on auth changes even when the underlying upload route is covered.
     AppScope.of(context);
     return ListenableBuilder(listenable: controller, builder: (context, _) {
