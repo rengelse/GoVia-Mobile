@@ -19,6 +19,9 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        val mediaSelection = MediaSelectionBridge(applicationContext)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "no.govia.mobile/media_selection")
+            .setMethodCallHandler(mediaSelection::handle)
         val offlineMaps = OfflineMapBridge(applicationContext)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "no.govia.mobile/offline")
             .setMethodCallHandler { call, result ->

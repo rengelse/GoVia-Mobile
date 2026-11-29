@@ -1,3 +1,12 @@
+# GoVia Mobile v0.1.152+153 – Media Selection & Camera Integration
+
+- Activates mixed image/video gallery selection and the photo/video camera actions in the approved media workspace.
+- Keeps local references and file lengths; does not request resizing, compression or video transcoding. Shows count, sizes, lazy thumbnails and inline preview.
+- Adds Android gallery preservation of camera captures via streamed copy (MediaStore on API 29+, legacy storage permission only on API 25–28). Deselecting does not delete files.
+- Guards asynchronous selection against account/session changes and uses a single native worker for bounded video thumbnail extraction; unsupported previews fall back to an icon or error message.
+- Adds local video playback via video_player. No upload, OAuth, persistent draft, lost-picker recovery or automatic transfer yet. Android is the current release target.
+- Existing navigation, Android Auto, backend and signing workflow preserved. GitHub tag `v0.1.152`, Android versionCode 153. Flutter/Android CI and physical-device acceptance pending.
+
 # GoVia Mobile v0.1.151+152 – Mobile Media Upload – Design & Workspace
 
 - Adds the approved media upload entry in Turer and shortcuts on trip/stage details, plus Skykontoer under Profil → Innstillinger.

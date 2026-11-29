@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import '../../../app/app_routes.dart';
 import '../../../app/app_scope.dart';
 import '../../../core/widgets/govia_widgets.dart';
 import '../../../domain/models.dart';
+import '../data/media_selection.dart';
 import 'media_workspace_layout.dart';
+import 'selected_media_preview.dart';
 
 class MediaUploadArgs {
   const MediaUploadArgs({this.tripId, this.stageId});
@@ -27,6 +30,7 @@ class MediaUploadWorkspace extends StatefulWidget {
 
 class _MediaUploadWorkspaceState extends State<MediaUploadWorkspace> {
   String? _owner;
+  int? _generation;
   bool _initialized = false;
   bool _invalidated = false;
 
@@ -36,9 +40,10 @@ class _MediaUploadWorkspaceState extends State<MediaUploadWorkspace> {
     final current = state.auth.user?.id;
     if (!_initialized) {
       _owner = current;
+      _generation = state.mediaWorkspaceSessionGeneration;
       _initialized = true;
     }
-    if (_owner != current || !state.auth.signedIn || current == null) {
+    if (_owner != current || !state.auth.signedIn || current == null || _generation != state.mediaWorkspaceSessionGeneration) {
       _invalidated = true;
     }
     if (_invalidated) {
@@ -51,6 +56,8 @@ class _MediaUploadWorkspaceState extends State<MediaUploadWorkspace> {
       args: widget.args,
       loadTrips: () => state.loadMediaWorkspaceTrips(owner),
       loadStages: (id) => state.loadMediaWorkspaceStages(owner, id),
+      isCurrent: () => !_invalidated && state.auth.signedIn && state.auth.user?.id == owner &&
+          state.mediaWorkspaceSessionGeneration == _generation,
     );
   }
 }
@@ -58,7 +65,9 @@ class _MediaUploadWorkspaceState extends State<MediaUploadWorkspace> {
 enum _Destination { privateCloud, shared }
 
 class MediaUploadScreen extends StatefulWidget {
-  const MediaUploadScreen({super.key, required this.loadTrips, required this.loadStages, this.args = const MediaUploadArgs()});
+  const MediaUploadScreen({super.key, required this.loadTrips, required this.loadStages, this.args = const MediaUploadArgs(), this.selectionSource, this.isCurrent});
+  final MediaSelectionSource? selectionSource;
+  final bool Function()? isCurrent;
   final Future<List<Trip>> Function() loadTrips;
   final Future<List<Stage>> Function(String tripId) loadStages;
   final MediaUploadArgs args;
@@ -81,10 +90,92 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> {
   bool _missingContext = false;
   int _tripRequest = 0;
   int _stageRequest = 0;
+  late final MediaSelectionSource _selectionSource;
+  final List<SelectedMedia> _selected = [];
+  SelectedMedia? _preview;
+  bool _selecting = false;
+  String? _selectionNotice;
+
+  bool get _current => mounted && (widget.isCurrent?.call() ?? true);
+
+  Future<void> _chooseCamera() async {
+    if (!_current || _selecting) return;
+    final video = await showModalBottomSheet<bool>(context: context, builder: (context) => SafeArea(child: Column(
+      mainAxisSize: MainAxisSize.min, children: [
+        ListTile(leading: const Icon(Icons.camera_alt_outlined), title: const Text('Ta bilde'), onTap: () => Navigator.pop(context, false)),
+        ListTile(leading: const Icon(Icons.videocam_outlined), title: const Text('Ta opp video'), onTap: () => Navigator.pop(context, true)),
+      ],
+    )));
+    if (video != null && _current) await _pick(cameraVideo: video);
+  }
+
+  Future<void> _pick({bool? cameraVideo}) async {
+    if (!_current || _selecting) return;
+    setState(() { _selecting = true; _selectionNotice = null; _preview = null; });
+    try {
+      List<XFile> files;
+      String? warning;
+      if (cameraVideo == null) {
+        files = await _selectionSource.gallery();
+      } else {
+        try {
+          final file = await _selectionSource.camera(video: cameraVideo);
+          files = file == null ? [] : [file];
+        } on MediaCaptureSaveException catch (failure) {
+          files = [failure.file];
+          warning = 'Kameraopptaket kunne ikke lagres i galleriet. Filen kan være midlertidig; kontroller lagringsplass og tillatelser.';
+        }
+      }
+      if (!_current) return;
+      final known = _selected.map((media) => media.path).toSet();
+      final added = <SelectedMedia>[];
+      var rejected = 0;
+      for (final file in files) {
+        if (!_current) return;
+        if (!known.add(file.path)) continue;
+        try {
+          added.add(await SelectedMedia.fromFile(file, video: cameraVideo));
+        } catch (_) { rejected++; }
+      }
+      if (!_current) return;
+      setState(() {
+        _selected.addAll(added);
+        _selectionNotice = [if (warning != null) warning, if (rejected > 0) '$rejected filer kunne ikke leses eller har ukjent medietype.'].join(' ');
+      });
+    } on MediaSelectionException catch (error) {
+      if (_current) setState(() => _selectionNotice = error.message);
+    } catch (_) {
+      if (_current) setState(() => _selectionNotice = 'Kunne ikke velge medier. Kontroller tilgang til kamera eller galleri.');
+    } finally {
+      if (_current) setState(() => _selecting = false);
+    }
+  }
+
+  void _remove(SelectedMedia media) {
+    if (!_current || _selecting) return;
+    setState(() {
+      _selected.remove(media);
+      if (_preview == media) _preview = null;
+    });
+  }
+
+  void _openWorkspace(String route) {
+    if (!_current || _selecting) return;
+    setState(() => _preview = null);
+    Navigator.pushNamed(context, route);
+  }
+
+  String get _selectionSummary {
+    final count = _selected.length;
+    if (count == 0) return '0 valgte filer';
+    final total = _selected.fold<int>(0, (sum, media) => sum + media.bytes);
+    return '${count == 1 ? '1 valgt fil' : '$count valgte filer'} · ${mediaSize(total)}';
+  }
 
   @override
   void initState() {
     super.initState();
+    _selectionSource = widget.selectionSource ?? DeviceMediaSelectionSource();
     _loadTrips();
   }
 
@@ -104,7 +195,7 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> {
     });
     try {
       final trips = await widget.loadTrips();
-      if (!mounted || request != _tripRequest) return;
+      if (!_current || request != _tripRequest) return;
       final requested = widget.args.tripId;
       final exists = requested != null && trips.any((trip) => trip.id == requested);
       setState(() {
@@ -114,7 +205,7 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> {
       });
       if (exists) await _selectTrip(requested, initialStage: widget.args.stageId);
     } catch (_) {
-      if (!mounted || request != _tripRequest) return;
+      if (!_current || request != _tripRequest) return;
       setState(() { _loadingTrips = false; _tripError = true; });
     }
   }
@@ -132,7 +223,7 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> {
     if (id == null) return;
     try {
       final stages = await widget.loadStages(id);
-      if (!mounted || request != _stageRequest || _tripId != id) return;
+      if (!_current || request != _stageRequest || _tripId != id) return;
       setState(() {
         _stages = stages;
         _loadingStages = false;
@@ -140,7 +231,7 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> {
         _missingContext = initialStage != null && _stageId == null;
       });
     } catch (_) {
-      if (!mounted || request != _stageRequest || _tripId != id) return;
+      if (!_current || request != _stageRequest || _tripId != id) return;
       setState(() { _loadingStages = false; _stageError = true; });
     }
   }
@@ -150,21 +241,39 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> {
     final colors = Theme.of(context).colorScheme;
     return MediaWorkspaceLayout(title: 'Last opp medier', actions: [
       IconButton(tooltip: 'Overføringer', icon: const Icon(Icons.history),
-        onPressed: () => Navigator.pushNamed(context, AppRoutes.mediaTransfers)),
+        onPressed: _selecting ? null : () => _openWorkspace(AppRoutes.mediaTransfers)),
     ], children: [
       const SectionTitle('Velg medier'),
       Card(child: Padding(padding: const EdgeInsets.all(14), child: Column(children: [
         Row(children: [
-          Expanded(child: _sourceButton(Icons.camera_alt_outlined, 'Kamera')),
+          Expanded(child: _sourceButton(Icons.camera_alt_outlined, 'Kamera', _chooseCamera)),
           const SizedBox(width: 10),
-          Expanded(child: _sourceButton(Icons.photo_library_outlined, 'Galleri')),
+          Expanded(child: _sourceButton(Icons.photo_library_outlined, 'Galleri', () => _pick())),
         ]),
         const SizedBox(height: 12),
         Row(children: [
-          const Expanded(child: Text('0 valgte filer')),
-          TextButton(onPressed: null, child: const Text('Fjern alle')),
+          Expanded(child: Text(_selectionSummary)),
+          TextButton(onPressed: _selecting || _selected.isEmpty ? null : () => setState(() { _selected.clear(); _preview = null; _selectionNotice = null; }), child: const Text('Fjern alle')),
         ]),
-        const MediaWorkspaceNotice('Kamera og galleri aktiveres i neste utviklingsfase.'),
+        if (_selecting) const LinearProgressIndicator(),
+        if (_selectionNotice?.isNotEmpty == true) MediaWorkspaceNotice(_selectionNotice!),
+        if (_selected.isNotEmpty) ...[
+          LayoutBuilder(builder: (context, constraints) => SizedBox(height: 126, child: ListView.separated(
+            scrollDirection: Axis.horizontal, itemCount: _selected.length,
+            separatorBuilder: (_, _) => const SizedBox(width: 8),
+            itemBuilder: (context, index) {
+              final media = _selected[index];
+              return SizedBox(width: ((constraints.maxWidth - 16) / 3).clamp(76.0, 140.0).toDouble(), child: SelectedMediaTile(
+                key: ValueKey(media.path), media: media, source: _selectionSource,
+                onPreview: _selecting ? null : () => setState(() => _preview = media), onRemove: _selecting ? null : () => _remove(media),
+              ));
+            },
+          ))),
+          if (_preview != null) ...[
+            const Divider(),
+            SelectedMediaPreview(key: ValueKey(_preview!.path), media: _preview!, onClose: () => setState(() => _preview = null)),
+          ],
+        ] else if (!_selecting) const MediaWorkspaceNotice('Velg bilder og videoer fra telefonen.'),
       ]))),
       const SizedBox(height: 18),
       const SectionTitle('Lagringssted'),
@@ -177,7 +286,7 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> {
           const ListTile(contentPadding: EdgeInsets.zero, leading: Icon(Icons.cloud_outlined), title: Text('Personlig skykonto'), subtitle: Text('Ingen konto tilgjengelig')),
           const Divider(),
           const ListTile(contentPadding: EdgeInsets.zero, leading: Icon(Icons.folder_outlined), title: Text('Målmappe'), subtitle: Text('Velges etter tilkobling')),
-          OutlinedButton.icon(onPressed: () => Navigator.pushNamed(context, AppRoutes.mediaCloudAccounts), icon: const Icon(Icons.settings_outlined), label: const Text('Skykontoer')),
+          OutlinedButton.icon(onPressed: _selecting ? null : () => _openWorkspace(AppRoutes.mediaCloudAccounts), icon: const Icon(Icons.settings_outlined), label: const Text('Skykontoer')),
         ]),
       )),
       const SizedBox(height: 12),
@@ -185,14 +294,14 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> {
         title: const Text('Last kun opp via Wi-Fi'), value: _wifiOnly, onChanged: (value) => setState(() => _wifiOnly = value)),
       const SizedBox(height: 10),
       FilledButton.icon(onPressed: null, icon: const Icon(Icons.upload), label: const Text('Start opplasting')),
-      const MediaWorkspaceNotice('Arbeidsflaten er klar for videre utvikling. Opplasting er ikke aktivert i denne versjonen.'),
+      const MediaWorkspaceNotice('Medievalg er aktivert. Opplasting kommer i en senere versjon.'),
     ]);
   }
 
-  Widget _sourceButton(IconData icon, String label) => OutlinedButton(
+  Widget _sourceButton(IconData icon, String label, VoidCallback action) => OutlinedButton(
     style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 14),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
-    onPressed: null,
+    onPressed: _selecting ? null : action,
     child: Column(mainAxisSize: MainAxisSize.min, children: [Icon(icon, size: 28), const SizedBox(height: 8), Text(label)]),
   );
 

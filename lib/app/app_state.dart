@@ -29,6 +29,10 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   final LocalStore store;
   final NotificationRepository notificationRepository;
 
+  // Invalidates account-bound media drafts even if an observed sign-out is
+  // immediately followed by signing in with the same user.
+  int get mediaWorkspaceSessionGeneration => _platformNoticeGeneration;
+
   Future<MediaBackendContract> discoverMediaBackend() =>
       MediaBackendContract.discover(api, () => auth.user?.id);
   // Read-only workspace selectors. Do not merge unscoped local trip snapshots
