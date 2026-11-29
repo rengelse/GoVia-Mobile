@@ -181,10 +181,12 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> with WidgetsBindi
           if (index.contains(file.bytes, digest.toString())) matches.add(file.path);
         } on FileSystemException { unknown = true; }
       }
-      if (current()) setState(() {
-        _duplicates.addAll(matches);
-        _duplicateNotice = unknown ? 'Noen eksisterende filer mangler kontrollsum. Disse kan ikke kontrolleres sikkert.' : null;
-      });
+      if (current()) {
+        setState(() {
+          _duplicates.addAll(matches);
+          _duplicateNotice = unknown ? 'Noen eksisterende filer mangler kontrollsum. Disse kan ikke kontrolleres sikkert.' : null;
+        });
+      }
     } catch (_) {
       if (current()) setState(() => _duplicateNotice = 'Duplikatkontroll ikke tilgjengelig. Prøver igjen før overføring.');
     } finally {

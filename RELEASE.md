@@ -1,3 +1,9 @@
+# GoVia Mobile v0.1.167+168 – Mobile Media Core CI Repair
+
+- Fixes the reported curly_braces_in_flow_control_structures lint in media_upload_screen.dart. No functional changes or CI relaxation.
+- v0.1.166 CI reported 230 passing Flutter tests and successful native JVM tests; Flutter analyze failed on one lint. Fresh CI and physical-device acceptance remain required.
+- GitHub tag `v0.1.167`, Android versionCode 168. No backend, SQL or Desktop changes.
+
 # GoVia Mobile v0.1.166+167 – Mobile Media Core Acceptance
 
 - Cancel active or queued individual files, or all unfinished transfers, from Last opp / Overføringer. A persisted cancellation intent prevents recovery from sending more blocks; server discard uses the original reservation, and ready media/originals are preserved. Cleanup can remain pending when the server/network cannot confirm it.
