@@ -1,3 +1,11 @@
+# GoVia Mobile v0.1.161+162 – Background Transfer & Offline Queue (foundation)
+
+- Stages accepted media in account-scoped application support storage before committing the queue journal; streams source bytes, preserves originals and clears staged copies after confirmed completion/cancellation. Legacy journals remain readable. Android backup rules exclude the queue and staged files.
+- Allows the existing Dart transfer controller to keep running during app lifecycle background transitions while the OS schedules the process. Wi-Fi policy, explicit pause, session invalidation and route disposal remain enforced. Reconnect can continue a waiting queue while the controller lives.
+- After process termination or route disposal, reopen the media workspace and explicitly resume the persisted queue. No native foreground data-sync service or OS-managed worker is implemented; guaranteed background execution and automatic restart remain unfinished. No new dependency, backend, SQL, cloud or navigation changes.
+- Adds regression coverage for offline source eviction, restart, account isolation and lifecycle continuation; updates integrity tests to check the staged source. Flutter/Android CI and device tests not executed in the packaging environment.
+- GitHub tag `v0.1.161`, Android versionCode 162. Complete native background execution before marking this roadmap item accepted.
+
 # GoVia Mobile v0.1.160+161 – Complete Trip Download
 
 - Adds explicit download, update, open and removal of account-scoped read-only trip copies. Downloads are listed separately under Mine turer and do not depend on the cloud trip list.

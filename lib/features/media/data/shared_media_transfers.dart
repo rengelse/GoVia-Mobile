@@ -38,6 +38,7 @@ class SharedTransfer {
   final bool wifiOnly;
   String? assetId, digest;
   bool reserveAttempted = false;
+  bool staged = false;
   int offset = 0;
   String state = 'queued';
   String? notice;
@@ -47,7 +48,7 @@ class SharedTransfer {
   Map<String, dynamic> toJson() => {'id': id, 'path': path, 'name': name, 'bytes': bytes, 'mime': mime,
     'tripId': tripId, 'tripName': tripName, 'stageId': stageId, 'wifiOnly': wifiOnly,
     'assetId': assetId, 'digest': digest, 'reserveAttempted': reserveAttempted,
-    'offset': offset, 'state': state, 'notice': notice, 'batchId': batchId};
+    'offset': offset, 'state': state, 'notice': notice, 'batchId': batchId, 'staged': staged};
   factory SharedTransfer.fromJson(Map<String, dynamic> j) {
     final job = SharedTransfer(id: j['id'] as String, path: j['path'] as String, name: j['name'] as String,
       bytes: j['bytes'] as int, mime: j['mime'] as String, tripId: j['tripId'] as String,
@@ -55,6 +56,7 @@ class SharedTransfer {
     job.assetId = j['assetId'] as String?;
     job.digest = j['digest'] as String?;
     job.reserveAttempted = j['reserveAttempted'] as bool;
+    job.staged = j['staged'] as bool? ?? false;
     job.offset = j['offset'] as int;
     job.state = j['state'] as String;
     job.notice = j['notice'] as String?;
@@ -95,9 +97,9 @@ class SharedQueueSummary {
 
 enum _QueueOutcome { completed, skipped, blocked }
 
-/// Foreground-only transfer controller. Journal is app-private, account-bound,
-/// and written before a reserve request or the first chunk. Never deletes originals.
-/// OS background workers and durable source staging are a later release.
+/// Account-bound journal and durable source copies. The existing controller can
+/// continue while the OS schedules this Dart isolate. No native background worker.
+/// Never deletes originals.
 class SharedMediaTransfers extends ChangeNotifier {
   SharedMediaTransfers({required this.owner, required this.api, required this.isCurrent,
     required this.networkAllowed, Future<Directory> Function()? directory,
@@ -113,7 +115,7 @@ class SharedMediaTransfers extends ChangeNotifier {
   final List<SharedTransfer> _jobs = [];
   List<SharedTransfer> get jobs => List.unmodifiable(_jobs);
   bool busy = false, loaded = false, _paused = false, _disposed = false;
-  bool _foreground = true, _processingQueue = false, _networkInterrupted = false;
+  bool _processingQueue = false, _networkInterrupted = false;
   String? _networkWaitId;
   bool _retryNetwork = false;
   final Set<String> _focusBatches = {};
@@ -142,7 +144,7 @@ class SharedMediaTransfers extends ChangeNotifier {
   void _emit() { if (_current) notifyListeners(); }
   void _check() {
     if (!_current) throw ApiException('Brukerøkten er endret.', code: 'session_changed');
-    if (_paused || !_foreground) throw const _TransferPaused('Overføringen er satt på pause.');
+    if (_paused) throw const _TransferPaused('Overføringen er satt på pause.');
     if (_networkInterrupted) throw const _NetworkPaused('Venter på nettverk.');
   }
   Future<void> _network(bool wifiOnly) async {
@@ -152,8 +154,12 @@ class SharedMediaTransfers extends ChangeNotifier {
     if (!allowed) throw _NetworkPaused(wifiOnly ? 'Venter på Wi-Fi.' : 'Venter på nettverk.');
   }
   void setForeground(bool foreground) {
-    _foreground = foreground;
-    if (!foreground) pause();
+    // Lifecycle transitions alone are not a manual pause. The OS may suspend
+    // the isolate; the journal and staged files survive process termination.
+    if (foreground && waitingForNetwork && !_paused) {
+      _retryNetwork = true;
+      if (!busy) unawaited(_resumeAfterNetwork());
+    }
   }
   void pause() {
     final wasWaiting = waitingForNetwork;
@@ -168,10 +174,10 @@ class SharedMediaTransfers extends ChangeNotifier {
     }
   }
 
-  /// Only a foreground queue interrupted by connectivity is auto-resumed.
-  /// A deliberate pause, logout, route disposal or app background never arms it.
+  /// Only a running queue interrupted by connectivity is auto-resumed.
+  /// A deliberate pause, logout, or route disposal never arms it.
   void networkChanged({required bool connected, required bool wifi}) {
-    if (!_current || !_foreground || _paused) return;
+    if (!_current || _paused) return;
     final job = active ?? _findJob(_networkWaitId);
     if (job == null) return;
     final allowed = connected && (!job.wifiOnly || wifi);
@@ -186,7 +192,7 @@ class SharedMediaTransfers extends ChangeNotifier {
   }
 
   Future<void> _resumeAfterNetwork() async {
-    if (!_retryNetwork || busy || !_current || !_foreground || _paused) return;
+    if (!_retryNetwork || busy || !_current || _paused) return;
     _retryNetwork = false;
     final id = _networkWaitId;
     if (id == null) return;
@@ -199,8 +205,43 @@ class SharedMediaTransfers extends ChangeNotifier {
     bool allowed;
     try { allowed = await networkAllowed(job.wifiOnly); }
     catch (_) { return; }
-    if (!allowed || busy || !_current || !_foreground || _paused || _networkWaitId != id) return;
+    if (!allowed || busy || !_current || _paused || _networkWaitId != id) return;
     await resume(id);
+  }
+
+  Directory get _stageDir => Directory('${_journal!.path}.sources');
+  File _stagedFile(SharedTransfer job) => File('${_stageDir.path}/${job.id}.media');
+  Future<void> _removeStaged(SharedTransfer job) async {
+    if (!job.staged) return;
+    try {
+      final file = _stagedFile(job);
+      if (await file.exists()) await file.delete();
+    } on FileSystemException { /* retry cleanup on next journal load */ }
+  }
+
+  Future<void> _stage(SharedTransfer job) async {
+    await _stageDir.create(recursive: true);
+    final target = _stagedFile(job);
+    final temp = File('${target.path}.tmp');
+    try {
+      var bytes = 0;
+      final sink = temp.openWrite();
+      try {
+        await sink.addStream(File(job.path).openRead().map((chunk) {
+          _check();
+          bytes += chunk.length;
+          if (bytes > job.bytes) throw const _FileIssue('Kildefilen er endret.');
+          return chunk;
+        }));
+        await sink.flush();
+      } finally { await sink.close(); }
+      _check();
+      if (bytes != job.bytes) throw const _FileIssue('Kildefilen er endret.');
+      await temp.rename(target.path);
+      job.staged = true;
+    } finally {
+      if (await temp.exists()) await temp.delete();
+    }
   }
 
   Future<void> _read() async {
@@ -222,6 +263,16 @@ class SharedMediaTransfers extends ChangeNotifier {
     if (!_current) throw StateError('Økten er endret.');
     _journal = journal;
     _jobs..clear()..addAll(existing);
+    // Only clean files in this account's dedicated staging directory after a
+    // successfully validated journal read, under the single-operation lock.
+    if (await _stageDir.exists()) {
+      final keep = existing.where((j) => j.staged && !j.terminal).map((j) => _stagedFile(j).path).toSet();
+      try {
+        await for (final entity in _stageDir.list(followLinks: false)) {
+          if (entity is File && !keep.contains(entity.path)) await entity.delete();
+        }
+      } on FileSystemException { /* do not block a valid queue on cleanup */ }
+    }
     loaded = true;
   }
   Future<void> _save() async {
@@ -312,8 +363,28 @@ class SharedMediaTransfers extends ChangeNotifier {
         batch.add(job);
       }
       if (batch.isEmpty) throw const _TransferPaused('Ingen nye gyldige filer. Se eksisterende overføringer.');
-      _jobs.addAll(batch);
-      try { await _save(); } catch (_) { _jobs.removeWhere(batch.contains); rethrow; }
+      // Stage the entire accepted batch before its durable journal commit.
+      // No network or reservation is needed to accept an offline batch.
+      try {
+        for (final job in batch.where((j) => j.state == 'queued')) {
+          // A missing/changed source is file-specific; a staging write failure
+          // (e.g. full disk) rejects the batch rather than claiming durability.
+          final source = File(job.path);
+          if (!await source.exists() || await source.length() != job.bytes) {
+            job.state = 'failed';
+            job.notice = 'Kildefilen er ikke tilgjengelig eller er endret.';
+            continue;
+          }
+          await _stage(job);
+        }
+        _check();
+        _jobs.addAll(batch);
+        await _save();
+      } catch (_) {
+        _jobs.removeWhere(batch.contains);
+        for (final job in batch) { await _removeStaged(job); }
+        rethrow;
+      }
       accepted = true;
       _focusBatches..clear()..add(batchId);
       _emit();
@@ -336,7 +407,7 @@ class SharedMediaTransfers extends ChangeNotifier {
     _focusBatches.addAll(pending.map((j) => j.batchId));
     for (final job in pending) {
       if (job.terminal) continue;
-      if (!_current || _paused || !_foreground) break;
+      if (!_current || _paused) break;
       final outcome = await _execute(job);
       if (outcome == _QueueOutcome.blocked) break;
     }
@@ -375,7 +446,9 @@ class SharedMediaTransfers extends ChangeNotifier {
     if (_networkWaitId == job.id) _networkWaitId = null;
     job.state = 'cancelled'; job.notice = null;
     quotaKnown = false;
-    await _save(); _emit();
+    await _save();
+    await _removeStaged(job);
+    _emit();
   });
 
   String _route(SharedTransfer job, String key, [int? offset]) => MediaBackendContract.routes[key]!
@@ -409,6 +482,7 @@ class SharedMediaTransfers extends ChangeNotifier {
   Future<void> _complete(SharedTransfer job) async {
     job.offset = job.bytes; job.state = 'complete'; job.notice = null;
     try { await _save(); } catch (_) { job.state = 'paused'; rethrow; }
+    await _removeStaged(job);
     quotaKnown = false;
     _emit();
   }
@@ -434,7 +508,12 @@ class SharedMediaTransfers extends ChangeNotifier {
         }
       }
       job.state = 'preparing'; _emit();
-      final file = File(job.path);
+      // Legacy journals and previously missing files become durable on retry.
+      if (!job.staged) {
+        await _stage(job);
+        await _save();
+      }
+      final file = job.staged ? _stagedFile(job) : File(job.path);
       if (await file.length() != job.bytes) throw const _FileIssue('Kildefilen er endret. Ikke opprett ny reservasjon.');
       // Bind the complete original to this request, without buffering the file.
       final digest = await sha256.bind(file.openRead().map((bytes) { _check(); return bytes; })).first;
@@ -507,10 +586,10 @@ class SharedMediaTransfers extends ChangeNotifier {
     } catch (error) {
       // A transport error may arrive just before the connectivity event.
       var networkLost = false;
-      if (_current && !_paused && _foreground && (error is SocketException || error is http.ClientException || error is TimeoutException)) {
+      if (_current && !_paused && (error is SocketException || error is http.ClientException || error is TimeoutException)) {
         try { networkLost = !await networkAllowed(job.wifiOnly); } catch (_) { /* keep the original error */ }
       }
-      final stopped = _paused || !_foreground || !_current;
+      final stopped = _paused || !_current;
       final network = !stopped && (_networkInterrupted || networkLost || error is _NetworkPaused);
       // Only explicitly file-specific errors are safe to bypass. Unknown API,
       // quota, authorization and storage failures stop the whole queue.
@@ -566,7 +645,7 @@ class SharedMediaTransfers extends ChangeNotifier {
   String _explain(Object error) {
     if (error is _TransferPaused) return error.message;
     if (error is _JournalFailure) return 'Kunne ikke lagre overføringsjournalen. Kontroller serverstatus før ny overføring.';
-    if (error is FileSystemException) return 'Kildefilen er ikke tilgjengelig.';
+    if (error is FileSystemException) return 'Kunne ikke lese eller lagre kildefilen. Kontroller lokal lagringsplass.';
     if (error is ApiException) {
       if (error.code == 'media_quota_exceeded') return 'Ikke nok ledig GoVia-lagring.';
       if (error.statusCode == 401 || error.statusCode == 403) return 'Innlogging eller tilgang til turen må kontrolleres.';

@@ -405,7 +405,7 @@ class _MediaUploadScreenState extends State<MediaUploadScreen> with WidgetsBindi
       ],
       FilledButton.icon(onPressed: _canUpload ? _startUpload : null, icon: const Icon(Icons.upload), label: const Text('Start opplasting')),
       if (_destination == _Destination.privateCloud) const MediaWorkspaceNotice('Privat skyopplasting kommer i en senere versjon.')
-      else const MediaWorkspaceNotice('Hele utvalget behandles automatisk. Hold mediearbeidsflaten eller Overføringer åpen; bakgrunnsoverføring er ikke aktivert.'),
+      else const MediaWorkspaceNotice('Filene lagres i overføringskøen før opplasting. Køen kan fortsette i bakgrunnen så lenge systemet tillater det. Åpne Overføringer for å fortsette etter omstart.'),
     ]);
   }
 

@@ -194,17 +194,44 @@ void main() {
     await controller.resumeQueue();
     expect(controller.summary.completed, 3);
   });
-  test('background or account switch does not auto-resume', () async {
+  test('background lifecycle does not deliberately pause a waiting queue', () async {
     server.wifi = false;
     await start();
     controller.setForeground(false);
     server.wifi = true;
     controller.networkChanged(connected: true, wifi: true);
-    controller.setForeground(true);
+    await waitUntil(() => !controller.busy && controller.summary.completed == 3);
+    expect(server.completed, ['first.jpg', 'second.mp4', 'third.jpg']);
+  });
+  test('account switch prevents reconnect from starting requests', () async {
+    server.wifi = false;
+    await start();
     server.current = false;
+    server.wifi = true;
     controller.networkChanged(connected: true, wifi: true);
     await Future<void>.delayed(const Duration(milliseconds: 20));
     expect(server.requests, 0);
+  });
+  test('offline accepted batch survives picker eviction and controller restart', () async {
+    server.online = false;
+    expect(await start(), isTrue);
+    final ids = controller.jobs.map((j) => j.id).toList();
+    expect(controller.jobs.every((j) => j.staged), isTrue);
+    for (final item in media) { File(item.path).deleteSync(); }
+    controller.dispose();
+    controller = server.controller();
+    await controller.load();
+    expect(controller.jobs.map((j) => j.id), ids);
+    server.online = true;
+    await controller.resumeQueue();
+    expect(controller.summary.completed, 3);
+    expect(Directory('${root.path}/govia-media-transfers').listSync(recursive: true)
+        .whereType<File>().where((f) => f.path.endsWith('.media')), isEmpty);
+  });
+  test('background lifecycle during reserve does not stop the active queue', () async {
+    server.afterReserve = (_) => controller.setForeground(false);
+    await start();
+    expect(controller.summary.completed, 3);
   });
   test('journal preserves failed state and batch summary across reopening', () async {
     server.rejectFile = 'second.mp4';

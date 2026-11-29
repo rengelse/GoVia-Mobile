@@ -23,7 +23,9 @@
         android:label="GoVia"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
-        android:usesCleartextTraffic="false">
+        android:usesCleartextTraffic="false"
+        android:fullBackupContent="@xml/media_backup_rules"
+        android:dataExtractionRules="@xml/media_data_extraction_rules">
         <activity
             android:name=".MainActivity"
             android:exported="true"

@@ -184,12 +184,12 @@ void main() {
     expect(server.sent, isEmpty);
     expect(server.finalizations, 0);
   });
-  test('changed original after ambiguous reserve cannot be sent', () async {
+  test('changed staged copy after ambiguous reserve cannot be sent', () async {
     final server = FakeMediaServer(root, source)..loseReserve = true;
     final controller = server.controller();
     addTearDown(controller.dispose);
     await start(controller);
-    final file = source.openSync(mode: FileMode.append);
+    final file = Directory('${root.path}/govia-media-transfers').listSync(recursive: true).whereType<File>().singleWhere((f) => f.path.endsWith('.media')).openSync(mode: FileMode.append);
     file.writeByteSync(1);
     file.closeSync();
     await controller.resume(controller.jobs.single.id);
@@ -202,7 +202,7 @@ void main() {
     final controller = server.controller();
     addTearDown(controller.dispose);
     await start(controller);
-    final file = source.openSync(mode: FileMode.write);
+    final file = Directory('${root.path}/govia-media-transfers').listSync(recursive: true).whereType<File>().singleWhere((f) => f.path.endsWith('.media')).openSync(mode: FileMode.write);
     file.writeByteSync(1);
     file.truncateSync(media.bytes);
     file.closeSync();
